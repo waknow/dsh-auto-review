@@ -1,0 +1,250 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { ensureDir, runCommand, randomId, shortSha } from './util.js';
+
+const COMMIT_FORMAT = '%H%x1f%an%x1f%ae%x1f%aI%x1f%cI%x1f%s%x1f%b%x1e';
+
+export async function runGit(args, options = {}) {
+  const { cwd, gitDir, timeoutMs = 300000, allowNonZero = true, env = process.env } = options;
+  const fullArgs = [];
+  if (gitDir) fullArgs.push(`--git-dir=${gitDir}`);
+  fullArgs.push(...args);
+  const mergedEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
+  const res = await runCommand('git', fullArgs, { cwd, timeoutMs, env: mergedEnv, allowNonZero });
+  if (!allowNonZero && (res.code !== 0 || res.timedOut)) {
+    const err = new Error(`git ${args.slice(0, 4).join(' ')} 失败: ${(res.stderr || res.stdout || '').trim().slice(0, 800)}`);
+    err.result = res;
+    throw err;
+  }
+  return res;
+}
+
+export function mirrorPathFor(config, projectId) {
+  return path.join(config._meta.reposDir, `${projectId}.git`);
+}
+
+function mirrorLooksValid(mirror) {
+  return fs.existsSync(path.join(mirror, 'HEAD')) && fs.existsSync(path.join(mirror, 'objects'));
+}
+
+export async function ensureMirror({ project, config, logger }) {
+  const url = project.sshUrl;
+  if (!url) throw new Error(`项目 ${project.pathWithNamespace} 缺少 clone URL (ssh_url_to_repo)`);
+  const mirror = mirrorPathFor(config, project.id);
+  const timeoutMs = config.runtime.gitTimeoutMs || 300000;
+  const filter = config.runtime.cloneFilter;
+  await ensureDir(path.dirname(mirror));
+
+  if (mirrorLooksValid(mirror)) {
+    try {
+      const bare = await runGit(['rev-parse', '--is-bare-repository'], { gitDir: mirror, allowNonZero: false });
+      if (bare.stdout.trim() !== 'true') throw new Error('镜像不是 bare 仓库');
+      const cur = await runGit(['remote', 'get-url', 'origin'], { gitDir: mirror });
+      if (cur.code === 0 && cur.stdout.trim() !== url) {
+        await runGit(['remote', 'set-url', 'origin', url], { gitDir: mirror, allowNonZero: false });
+      }
+      const res = await runGit(['remote', 'update', '--prune'], { gitDir: mirror, timeoutMs });
+      if (res.code !== 0 || res.timedOut) throw new Error((res.stderr || res.stdout || '').trim().slice(0, 500) || `exit ${res.code}`);
+      return { mirror, cloned: false };
+    } catch (err) {
+      logger?.warn(`镜像更新失败，尝试重新克隆 ${project.pathWithNamespace}: ${err.message}`);
+    }
+  }
+
+  const cloneArgs = ['clone', '--mirror'];
+  if (filter) cloneArgs.push(`--filter=${filter}`);
+  cloneArgs.push(url, mirror);
+  let res = await runGit(cloneArgs, { timeoutMs });
+  if ((res.code !== 0 || res.timedOut) && filter) {
+    logger?.debug?.(`带 --filter=${filter} 克隆失败，回退普通 mirror 克隆`);
+    fs.rmSync(mirror, { recursive: true, force: true });
+    res = await runGit(['clone', '--mirror', url, mirror], { timeoutMs });
+  }
+  if (res.code !== 0 || res.timedOut) {
+    fs.rmSync(mirror, { recursive: true, force: true });
+    throw new Error(`git clone 失败 (${project.pathWithNamespace}): ${(res.stderr || res.stdout || '').trim().slice(0, 500)}`);
+  }
+  return { mirror, cloned: true };
+}
+
+export async function listRemoteBranches(mirror, { timeoutMs = 120000 } = {}) {
+  const res = await runGit([
+    'for-each-ref', 'refs/heads',
+    '--format=%(refname:short)%00%(objectname)%00%(committerdate:unix)%00%(authordate:unix)',
+  ], { gitDir: mirror, timeoutMs, allowNonZero: false });
+  const branches = [];
+  for (const line of res.stdout.split('\n')) {
+    if (!line.trim()) continue;
+    const parts = line.split('\0');
+    if (parts.length < 4) continue;
+    branches.push({
+      name: parts[0],
+      sha: parts[1],
+      committedAt: Number(parts[2]) || 0,
+      authoredAt: Number(parts[3]) || 0,
+    });
+  }
+  branches.sort((a, b) => (b.committedAt - a.committedAt) || a.name.localeCompare(b.name));
+  return branches;
+}
+
+export async function isAncestor(mirror, oldSha, headSha, options = {}) {
+  const res = await runGit(['merge-base', '--is-ancestor', oldSha, headSha], {
+    gitDir: mirror, timeoutMs: options.timeoutMs || 60000, allowNonZero: true,
+  });
+  if (res.code === 0) return true;
+  if (res.code === 1) return false;
+  throw new Error(`无法判断祖先关系 ${shortSha(oldSha)}..${shortSha(headSha)}: ${(res.stderr || '').trim().slice(0, 300)}`);
+}
+
+export function parseLogOutput(stdout) {
+  const commits = [];
+  const records = stdout.split('\x1e');
+  for (const rec of records) {
+    const text = rec.replace(/^\r?\n/, '');
+    if (!text.trim()) continue;
+    const parts = text.split('\x1f');
+    if (parts.length < 7) continue;
+    const [sha, authorName, authorEmail, authorDate, committedDate, subject, body] = parts;
+    const cleanSha = sha.trim();
+    if (!/^[0-9a-f]{7,64}$/.test(cleanSha)) continue;
+    commits.push({
+      sha: cleanSha,
+      shortSha: shortSha(cleanSha, 8),
+      authorName: authorName || '',
+      authorEmail: authorEmail || '',
+      date: authorDate || committedDate || '',
+      committedDate: committedDate || authorDate || '',
+      subject: subject || '',
+      body: (body || '').trim(),
+    });
+  }
+  return commits;
+}
+
+export async function logCommits(mirror, options = {}) {
+  const { headSha, excludeShas = [], since, noMerges = true, maxCount = 500, timeoutMs = 120000 } = options;
+  const args = ['log', `--format=${COMMIT_FORMAT}`, '--no-color', `--max-count=${maxCount}`];
+  if (noMerges) args.push('--no-merges');
+  if (since) args.push(`--since-as-filter=${since}`);
+  args.push(headSha);
+  const excludes = [...new Set(excludeShas.filter(Boolean))];
+  if (excludes.length) args.push('--not', ...excludes);
+  const res = await runGit(args, { gitDir: mirror, timeoutMs, allowNonZero: false });
+  return parseLogOutput(res.stdout);
+}
+
+export async function parentOf(mirror, sha) {
+  const res = await runGit(['rev-parse', '--verify', '--quiet', `${sha}^`], { gitDir: mirror, allowNonZero: true });
+  if (res.code === 0 && res.stdout.trim()) return res.stdout.trim().split('\n')[0];
+  return null;
+}
+
+export async function showCommit(mirror, sha, { timeoutMs = 120000 } = {}) {
+  const res = await runGit(['show', '--format=fuller', '--stat', '--patch', '--no-color', '--no-ext-diff', sha, '--'], {
+    gitDir: mirror, timeoutMs, allowNonZero: false,
+  });
+  return res.stdout;
+}
+
+export async function addWorktree({ mirror, worktreePath, sha, logger }) {
+  if (fs.existsSync(worktreePath)) fs.rmSync(worktreePath, { recursive: true, force: true });
+  await ensureDir(path.dirname(worktreePath));
+  let res = await runGit(['worktree', 'add', '--detach', worktreePath, sha], { gitDir: mirror, timeoutMs: 600000 });
+  if (res.code !== 0) {
+    logger?.warn?.(`worktree add 失败，清理后重试: ${(res.stderr || '').trim().slice(0, 200)}`);
+    await runGit(['worktree', 'prune'], { gitDir: mirror });
+    fs.rmSync(worktreePath, { recursive: true, force: true });
+    res = await runGit(['worktree', 'add', '--detach', worktreePath, sha], { gitDir: mirror, timeoutMs: 600000 });
+  }
+  if (res.code !== 0) throw new Error(`git worktree add 失败: ${(res.stderr || res.stdout || '').trim().slice(0, 400)}`);
+  return worktreePath;
+}
+
+export async function removeWorktree({ mirror, worktreePath, logger }) {
+  try {
+    const res = await runGit(['worktree', 'remove', '--force', worktreePath], { gitDir: mirror, timeoutMs: 60000 });
+    if (res.code !== 0 && fs.existsSync(worktreePath)) fs.rmSync(worktreePath, { recursive: true, force: true });
+    await runGit(['worktree', 'prune'], { gitDir: mirror, timeoutMs: 60000 });
+  } catch (err) {
+    logger?.warn?.(`清理 worktree 失败 ${worktreePath}: ${err.message}`);
+    try { fs.rmSync(worktreePath, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+function isIgnoredPath(filePath, ignorePaths) {
+  for (const ig of ignorePaths) {
+    const clean = String(ig || '').replace(/^\/+|\/+$/g, '');
+    if (!clean) continue;
+    if (filePath === clean || filePath.startsWith(`${clean}/`)) return true;
+  }
+  return false;
+}
+
+export async function listWorkingChanges(worktree, ignorePaths = []) {
+  const res = await runGit(['-c', 'core.quotepath=false', 'status', '--porcelain=v1', '-z', '--untracked-files=all'], {
+    cwd: worktree, allowNonZero: false,
+  });
+  const out = res.stdout;
+  const files = [];
+  let i = 0;
+  while (i < out.length) {
+    const start = i;
+    while (i < out.length && out[i] !== '\0') i++;
+    if (i >= out.length) break;
+    const entry = out.slice(start, i);
+    i++;
+    if (entry.length < 4) continue;
+    const xy = entry.slice(0, 2);
+    const filePath = entry.slice(3);
+    if (xy[0] === 'R' || xy[0] === 'C') {
+      while (i < out.length && out[i] !== '\0') i++;
+      i++;
+    }
+    if (!isIgnoredPath(filePath, ignorePaths)) files.push(filePath);
+  }
+  return [...new Set(files)];
+}
+
+export async function commitAll({ worktree, message, authorName, authorEmail, excludePaths = [], timeoutMs = 120000 }) {
+  const excludeSpecs = excludePaths.filter(Boolean).map((p) => `:(exclude)${String(p).replace(/\/+$/, '')}`);
+  await runGit(['add', '-A', '--', '.', ...excludeSpecs], { cwd: worktree, timeoutMs, allowNonZero: false });
+  const staged = await runGit(['diff', '--cached', '--name-only'], { cwd: worktree, timeoutMs, allowNonZero: false });
+  if (!staged.stdout.trim()) return null;
+  await runGit([
+    '-c', `user.name=${authorName}`,
+    '-c', `user.email=${authorEmail}`,
+    '-c', 'commit.gpgsign=false',
+    'commit', '--no-verify', '-m', message,
+  ], { cwd: worktree, timeoutMs, allowNonZero: false });
+  const shaRes = await runGit(['rev-parse', 'HEAD'], { cwd: worktree, timeoutMs, allowNonZero: false });
+  return shaRes.stdout.trim();
+}
+
+export async function pushCommit({ worktree, remoteUrl, sourceBranch, timeoutMs = 300000 }) {
+  const res = await runGit(['push', remoteUrl, `HEAD:refs/heads/${sourceBranch}`], {
+    cwd: worktree, timeoutMs, allowNonZero: false,
+  });
+  return res;
+}
+
+export async function listRemoteRefs(remoteUrl, { timeoutMs = 60000 } = {}) {
+  const res = await runGit(['ls-remote', '--heads', remoteUrl], { timeoutMs, allowNonZero: true });
+  const refs = new Map();
+  if (res.code === 0) {
+    for (const line of res.stdout.split('\n')) {
+      const [sha, ref] = line.trim().split(/\s+/);
+      if (sha && ref) refs.set(ref.replace(/^refs\/heads\//, ''), sha);
+    }
+  }
+  return refs;
+}
+
+export async function getHeadSha(worktree) {
+  const res = await runGit(['rev-parse', 'HEAD'], { cwd: worktree, allowNonZero: false });
+  return res.stdout.trim();
+}
+
+export function generateRunSuffix() {
+  return randomId(2);
+}
