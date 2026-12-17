@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Auto code review",
+    "description": "Monitors recently contributed GitLab projects, automatically reviews new commits overnight and opens fix merge requests assigned to you. Provides the auto_review tool, a sidebar dashboard and a built-in nightly scheduler; relies on config.json plus the DSH and proxy environment; never merges automatically."
+  }
+}

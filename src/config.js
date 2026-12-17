@@ -72,6 +72,7 @@ export const DEFAULT_CONFIG = {
   },
   schedule: {
     cron: '30 2 * * *',
+    timeZone: 'Asia/Shanghai',
     proxy: 'http://127.0.0.1:7890',
     noProxy: 'gitlab.next-stage.com.cn,192.168.1.200,next-stage.com.cn,localhost,127.0.0.1,::1',
     nodeExtraCaCerts: '',

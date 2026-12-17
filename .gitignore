@@ -3,3 +3,4 @@ config.json
 .auto-review/
 *.log
 test/.tmp/
+.playwright-mcp/

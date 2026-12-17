@@ -1,0 +1,15 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Auto code review">
+  <defs>
+    <linearGradient id="ar-review-code" x1="8" y1="8" x2="28" y2="28" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#67C7FE" />
+      <stop offset="1" stop-color="#3F77D8" />
+    </linearGradient>
+    <linearGradient id="ar-review-check" x1="14" y1="15" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4BD98F" />
+      <stop offset="1" stop-color="#1F9E68" />
+    </linearGradient>
+  </defs>
+  <path d="M13 8C11.6 8 10.4 8.9 10.4 10.3V14.4C10.4 15.7 9.6 16.8 8.1 18C9.6 19.2 10.4 20.3 10.4 21.6V25.7C10.4 27.1 11.6 28 13 28" stroke="url(#ar-review-code)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M23 8C24.4 8 25.6 8.9 25.6 10.3V14.4C25.6 15.7 26.4 16.8 27.9 18C26.4 19.2 25.6 20.3 25.6 21.6V25.7C25.6 27.1 24.4 28 23 28" stroke="url(#ar-review-code)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M14.5 18.2L17.3 21L21.7 15.8" stroke="url(#ar-review-check)" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

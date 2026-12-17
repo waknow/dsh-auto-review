@@ -1,20 +1,54 @@
 {
-  "name": "auto-review",
-  "version": "0.1.0",
+  "name": "@local/dsh-auto-review",
+  "version": "0.2.0",
   "private": true,
-  "description": "夜间增量审查内网 GitLab 上最近贡献项目的代码，并自动提交修复 MR（指派给本人）",
+  "description": "GitLab auto code review as a DSH plugin: reviews new commits in recently contributed projects nightly, opens fix MRs assigned to the user, and adds the auto_review tool plus a dashboard.",
   "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "host",
+    "src",
+    "bin",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "docs",
+    "config.example.json",
+    "README.md",
+    "package.json"
+  ],
   "bin": {
     "auto-review": "bin/auto-review.js"
   },
   "scripts": {
-    "test": "node --test test/e2e.test.js test/reviewer.test.js",
+    "test": "node --test test/e2e.test.js test/reviewer.test.js test/schedule.test.js test/plugin.test.js",
+    "test:core": "node --test test/e2e.test.js test/reviewer.test.js",
+    "test:plugin": "node --test test/schedule.test.js test/plugin.test.js",
+    "check": "for f in index.js client.js host/*.js src/*.js bin/*.js; do node --check \"$f\" || exit 1; done",
     "doctor": "node bin/auto-review.js doctor",
     "status": "node bin/auto-review.js status",
     "baseline": "node bin/auto-review.js baseline",
     "run": "node bin/auto-review.js run"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22",
+    "dsh": "^0.3.0-rc.3"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
   }
 }

@@ -4,11 +4,33 @@
 
 适用实例：`https://gitlab.next-stage.com.cn`（内网 `192.168.1.200`，需直连）。默认操作用户：`zhumq`。
 
+## 作为 DSH 插件使用（当前部署方式）
+
+本项目根目录同时是一个 DSH Web 插件 bundle：`@local/dsh-auto-review`（row id `dsh-auto-review`），安装到 `web` profile 后提供：
+
+- **侧边栏「自动代码审查」页面**：摘要卡片、监控项目列表、最近运行、待重试 MR、运行日志与进度；按钮：刷新 / 预览（dry-run）/ 立即运行 / 建立基线（内联二次确认）。
+- **Agent 工具 `auto_review`**：参数 `action`（`status` | `preview` | `run` | `baseline`，默认 `status`）和可选 `projects`（项目 id 或 `path_with_namespace` 数组）。`run` 会真实审查并推送分支、创建 MR；`baseline` 把当前分支 tips 记为已见，不审查；`preview` 无副作用。
+- **内置夜间调度器**：默认按 `config.json` 的 `schedule.cron`（`30 2 * * *`）与 `schedule.timeZone`（`Asia/Shanghai`）每天触发 `run`；只要 DSH Host 在运行即可，不再依赖系统 crontab。页面与 `GET /auto-review/status` 可看到 `scheduler.nextRunAt`。
+- **HTTP 接口**：`GET /auto-review/status`、`POST /auto-review/run`、`POST /auto-review/baseline`（JSON envelope，同源校验，供仪表盘使用）。
+- **配置**：核心设置仍在本目录 [config.json](/home/zhumq/projects/tools/auto-review/config.json)（插件行 config 的 `configFile` 可指定其他路径）；插件行 config（`cordis.patch.yml` 或插件管理器覆盖）控制 `agentTool` 与 `scheduler.{enabled,cron,timeZone,runOnStart}`；`cron`/`timeZone` 留空时回退 `config.json` 的 `schedule.*`。默认审查分支增量的**全部提交**（`gitlab.authorScope: "all"`）；改为 `"self"` 只审查本人提交。调度配置在插件激活时读取，修改 `scheduler.*` 或 `schedule.cron/timeZone` 后需重载插件（`plugin_manager set_plugin` 或重启 DSH）；其他 `config.json` 字段在每个任务开始时重新读取，无需重载。
+
+安装/重装（当前 profile 为 `web`）：
+
+```bash
+# 通过 DSH 插件管理器：plugin_manager action=install_bundle target=/home/zhumq/projects/tools/auto-review
+# 或命令行：
+dsh plugin --profile web add link:/home/zhumq/projects/tools/auto-review
+```
+
+安装后：侧边栏出现「自动代码审查」；新会话中 Agent 可直接调用 `auto_review` 工具；`/auto-review/*` HTTP 接口挂在 DSH Web 上，需通过已登录的 Web 会话访问（未认证请求返回 401）。卸载：`plugin_manager action=remove_bundle target=@local/dsh-auto-review` 或 `dsh plugin --profile web remove @local/dsh-auto-review`。
+
+> 内置调度器与系统 crontab 二选一：启用插件调度器时应执行 `node bin/auto-review.js uninstall-cron`，避免同一时间重复运行。DSH Host 停机期间不会补跑错过的触发（`scheduler.runOnStart=true` 可在插件启动时立即跑一次）。
+
 ## 功能一览
 
 - **只看最近贡献的项目**：通过 GitLab 用户 events（push / Merge Request）发现最近 `gitlab.projectLookbackDays` 天内本人有贡献的项目。
 - **基线不刷历史**：首次 `baseline` 通过 API 记录所有分支 tips，不 clone、不审查历史提交；之后只处理新增提交。
-- **夜间增量审查**：cron 默认每天 `02:30` 运行；逐个 fetch bare 镜像（`--filter=blob:none`），对比各分支 `seenRefs`，只审查新提交的 diff。
+- **夜间增量审查**：插件内置调度器（或独立 CLI 模式下的系统 cron）默认每天 `02:30` 运行；逐个 fetch bare 镜像（`--filter=blob:none`），对比各分支 `seenRefs`，只审查新提交的 diff。
 - **自动修复 + MR**：审查器（DSH headless，`deepseek-v4.1-flash`）发现真实缺陷时直接在工作区做最小修复；runner 以 bot 身份提交、推送 `auto-review/<branch>-<时间>-<随机>` 分支，并创建 MR，默认 target 为被审查分支，assignee 和 reviewer 都是本人。
 - **有发现但没修 → Issue**：审查器给出 `needs_changes` 但未改代码时，创建指派给本人的 issue（可配置关闭）。
 - **幂等与重试**：`reviewedCommits` + `seenRefs` 保证同一提交只审查一次；审查失败的分支不推进 `seenRefs`，下次重试；MR 创建失败先保存 `pendingMrs`，下次运行先重试创建 MR，不重复审查。
@@ -40,10 +62,11 @@ GitLab events (最近贡献项目)                    git bare 镜像 (~/.cache/
 
 ### 1. 环境要求
 
+- DSH Web profile（使用插件功能时需要 DSH Host 运行）；独立 CLI 模式只需 Node.js。
 - Node.js >= 22（当前 v24），git，OpenSSH 免密访问 GitLab（`ssh -T git@gitlab.next-stage.com.cn` 应返回 Welcome）。
 - GitLab token：优先读 `GITLAB_TOKEN` 环境变量，否则读 `~/.config/glab-cli/config.yml` 中对应 host 的 token；也可直接写 `gitlab.token`。
 - 审查器：`dsh --profile headless` 可用，且 `OPENCODE_GO_API_KEY` 可读（当前从 `~/.dsh/.credentials.yaml` 的 `refs` 段读取），能通过本机代理访问 `opencode.ai`（默认 `http://127.0.0.1:7890`）。
-- cron 守护进程运行中（`install-cron` 使用 `crontab`）。
+- 使用插件内置调度器时只需 DSH Host 运行；仅在使用 CLI `install-cron` 时需要 cron 守护进程。
 
 ### 2. 配置
 
@@ -148,7 +171,8 @@ node bin/auto-review.js uninstall-cron --config config.json
 | `runtime.cloneFilter` | `blob:none` | 镜像 clone 过滤；失败自动回退完整 clone，测试可设 `""` |
 | `runtime.gitTimeoutMs` | `300000` | git clone/fetch/push 超时 |
 | `runtime.keepWorktrees` / `maxParallel` / `runLogKeep` | `false` / `1` / `60` | 调试保留临时 worktree / 当前串行 / 保留最近 N 份运行日志与报告 |
-| `schedule.cron` | `30 2 * * *` | 夜间 cron 表达式 |
+| `schedule.cron` | `30 2 * * *` | 夜间调度 cron 表达式（插件内置调度器与 CLI cron 共用） |
+| `schedule.timeZone` | `Asia/Shanghai` | 插件内置调度器使用的 IANA 时区 |
 | `schedule.proxy` | `http://127.0.0.1:7890` | 生成的 cron 脚本中给 DSH 访问外网模型用的代理 |
 | `schedule.noProxy` | 含 GitLab 与内网地址 | 生成的 cron 脚本中的 NO_PROXY，确保内网 GitLab 直连 |
 | `schedule.nodeExtraCaCerts` | `''`（安装时回退 `$NODE_EXTRA_CA_CERTS`） | 若设置且文件存在，写入 cron 脚本的 `NODE_EXTRA_CA_CERTS`；API 客户端本身也会自动加载系统 CA 与 `NODE_EXTRA_CA_CERTS` |
@@ -174,7 +198,9 @@ node bin/auto-review.js uninstall-cron --config config.json
 
 ## 定时任务说明
 
-生成的 `run-nightly.sh` 大致内容：
+> 插件模式下由 Host 进程内的 `CronScheduler` 负责（见「作为 DSH 插件使用」）；以下 `run-nightly.sh` / crontab 为独立 CLI 与 headless 场景保留。两者请只启用一个。
+
+CLI `install-cron` 生成的 `run-nightly.sh` 大致内容：
 
 ```bash
 #!/usr/bin/env bash
@@ -209,14 +235,19 @@ exec '/home/zhumq/.nvm/versions/node/v24.14.0/bin/node' '/home/zhumq/projects/to
 ## 测试与开发
 
 ```bash
-npm test          # reviewer 单元测试 + e2e（Mock GitLab + 本地裸仓库 + 假审查器）
-node --test test/e2e.test.js
-node --test test/reviewer.test.js
+npm test              # e2e + reviewer + 插件调度器 + 插件 Host/工具测试
+npm run test:core     # 核心 CLI：e2e + reviewer
+npm run test:plugin   # 插件：schedule + plugin（Mock GitLab + 本地裸仓库 + 假审查器）
 ```
 
 目录结构：
 
 ```
+index.js              DSH 插件 Host 入口（apply/inject）
+client.js             DSH 插件浏览器端（侧边栏入口 + 仪表盘）
+cordis.patch.yml      插件 bundle patch（row id: dsh-auto-review）
+icon.svg / locale/    插件管理器图标与 en/zh 元数据
+host/                 插件 Host：service / routes / tool / http / scheduler
 bin/auto-review.js    CLI 入口
 src/cli.js            命令分发（run/baseline/status/doctor/install-cron/uninstall-cron）
 src/config.js         默认配置、加载、路径解析
@@ -237,6 +268,7 @@ test/                 单测与 e2e
 
 ## 已知边界与注意事项
 
+- 插件内置调度器只在 DSH Host 进程运行期间触发，不补跑停机期间错过的触发；需要 7×24 独立于 DSH 的调度时使用 CLI + 系统 cron（两者只启用一个）。
 - 自动修复由 LLM 生成，MR 必须由本人确认、跑测试后再合并；本工具不会自动合并 MR。
 - 单分支单次最多审查 20 个提交 / 120KB diff（可配置）；超出部分不会补审。
 - 大仓库首次 `worktree` 检出可能较慢（partial clone 只按需拉取当前分支文件）。

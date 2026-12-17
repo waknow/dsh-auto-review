@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "自动代码审查",
+    "description": "监控最近有贡献的 GitLab 项目，夜间自动审查新提交并创建指派给本人的修复 MR。提供 auto_review 工具、侧边栏仪表盘与内置夜间调度；依赖 config.json 及 DSH/代理环境；不会自动合并。"
+  }
+}

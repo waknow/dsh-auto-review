@@ -37,7 +37,7 @@ config.example.json       配置样例；config.json 为本机实际配置（git
 - `output`: `branchPrefix`（`auto-review/`）、`skipBranches`（`["auto-review/*"]`）、`targetBranch`（`source`|`default`）、`assignToSelf`（true）、`requestSelfReview`（true）、`labels`（[]）、`createIssueWhenNoFix`（true）、`issueLabels`（[]）。
 - `bot`: `name`（`auto-review`）、`email`（`auto-review-bot@next-stage.com.cn`）。
 - `runtime`: `stateDir`（`~/.local/state/auto-review`）、`cacheDir`（`~/.cache/auto-review`）、`logDir`（`<stateDir>/logs`）、`maxParallel`（1，当前串行实现）、`cloneFilter`（`blob:none`）、`gitTimeoutMs`（300000）、`keepWorktrees`（false）、`runLogKeep`（60）。
-- `schedule`: `cron`（`30 2 * * *`）、`proxy`（`http://127.0.0.1:7890`）、`noProxy`（含 GitLab 与内网）、`nodeExtraCaCerts`（空；install-cron 时若为空则沿用环境 `NODE_EXTRA_CA_CERTS`）。
+- `schedule`: `cron`（`30 2 * * *`）、`timeZone`（`Asia/Shanghai`）、`proxy`（`http://127.0.0.1:7890`）、`noProxy`（含 GitLab 与内网）、`nodeExtraCaCerts`（空；install-cron 时若为空则沿用环境 `NODE_EXTRA_CA_CERTS`）。
 - 路径支持 `~`；相对路径相对 config 文件目录。
 
 ## 4. 状态（`state.json`）
@@ -134,4 +134,15 @@ config.example.json       配置样例；config.json 为本机实际配置（git
 - 内网 GitLab `192.168.1.200` 必须直连：`src/gitlab.js` 使用显式 `http.Agent/https.Agent`，绕过 `NODE_USE_ENV_PROXY=1` 造成的代理 TLS 断连。
 - DSH 调 opencode-go 需要 `OPENCODE_GO_API_KEY` 与 `http(s)_proxy=http://127.0.0.1:7890`（不能有 `all_proxy`）。
 - SSH 免密在干净环境（`env -i HOME=... PATH=...`）下已验证可用；clone 用项目 `ssh_url_to_repo`。
-- 测试：`npm test` = `node --test test/e2e.test.js test/reviewer.test.js`（e2e 使用 Mock GitLab + 本地裸仓库 + 假审查器，不依赖外网/真实 GitLab；直接 `node --test` 会把 helpers/fixtures 当测试加载，不推荐）。
+- 测试：`npm test` = `node --test test/e2e.test.js test/reviewer.test.js test/schedule.test.js test/plugin.test.js`（e2e/plugin 使用 Mock GitLab + 本地裸仓库 + 假审查器，不依赖外网/真实 GitLab；直接 `node --test` 会把 helpers/fixtures 当测试加载，不推荐）。
+
+## 11. DSH 插件模式（`@local/dsh-auto-review`）
+
+- 包同时是 DSH Web bundle：`package.json` 声明 `dsh.bundle.patch=./cordis.patch.yml` 与 `dsh.client`；row id `dsh-auto-review`；`exports` 提供 `.`（index.js）、`./client`、`./locale/*.json`、`./icon`。
+- `index.js`：`export const inject = ['webServer']`；创建 `AutoReviewService`，按 row config（`configFile`、`agentTool`、`scheduler.{enabled,cron,timeZone,runOnStart}`）创建 `CronScheduler`（`cron`/`timeZone` 留空回退 `config.json` 的 `schedule.*`）；在 `ctx.effect` 中注册 `/auto-review` 路由并启动调度器；用 `ctx.inject(['tools'], ...)` 注册 `auto_review` 工具；卸载时清理定时器、路由与工具。
+- `host/service.js`：复用 `src/config.js`、`src/gitlab.js`、`src/runner.js`、`src/state.js`；`loadAppConfig()` 每次任务重新读取配置；`status()` 返回插件/配置/状态/项目/pendingMrs/调度器/当前 job/最近 5 次真实运行；`startJob(kind)` 异步启动（忙时返回 `busy`），`runJob(kind)` 等待完成返回 `JobResult`；`runScheduled()` 供调度器触发（忙时跳过）；运行日志通过自定义 logger 捕获到 job.logs 并写 `logs/run-*.log`；`buildReviewerEnvForConfig()` 为 DSH 子进程补齐代理/NO_PROXY/CA。
+- `host/routes.js`：`GET /auto-review/status`、`POST /auto-review/run`（`{dryRun?, projects?}`）、`POST /auto-review/baseline`；统一 JSON envelope；同源校验、JSON content-type、busy=409、非法请求 400、未知路径 404。
+- `host/tool.js`：`buildAutoReviewTool(service)` 注册 `auto_review` 工具，`action=status|preview|run|baseline` + 可选 `projects`；输出简洁文本渲染 MR/Issue 链接、错误与调度信息。
+- `host/scheduler.js`：`CronScheduler` 基于 `src/schedule.js` 的 `nextCronOccurrence()`（5 字段 cron、列表/范围/步长、`@daily` 等别名、IANA 时区、10 年搜索窗口覆盖闰日），支持注入 `now`/`setTimeoutImpl`/`clearTimeoutImpl` 供测试。
+- `client.js`：`window.__ModuleLoader__.load({ id: '@local/dsh-auto-review', factory(require){...} })`；注册 `sidebar.panellist`（id `dsh-auto-review`）与 `main`（key `dsh-auto-review`）；仪表盘展示状态、摘要、项目、最近运行、job 日志，操作按钮刷新/预览/立即运行/建立基线；仅用 `--dsw-alias-*` 主题 token 与 `ar-` 前缀样式；轮询与 AbortController 清理；中英文。
+- 迁移：插件调度器接管夜间任务后卸载外部 crontab（`uninstall-cron`）；CLI 与 `install-cron` 保留给 headless/无 DSH 场景。插件调度器仅要求 DSH Host 运行，停机期间不补跑。

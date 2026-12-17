@@ -126,7 +126,7 @@ function printDryRunPlan({ project, plan, logger }) {
   }
 }
 
-async function processProject({ project, state, wasActive, options, config, client, user, logger, summary, runId }) {
+async function processProject({ project, state, wasActive, options, config, client, user, logger, summary, runId, env }) {
   const meta = config._meta;
   const pid = project.id;
   const pstate = getProjectState(state, pid);
@@ -253,7 +253,7 @@ async function processProject({ project, state, wasActive, options, config, clie
           maxDiffBytes: config.review.maxDiffBytes,
           bot: config.bot,
         },
-        logger, env: process.env,
+        logger, env: env || process.env,
       });
       if (!result || !result.ok) {
         throw new Error(result?.error || '审查器执行失败');
@@ -466,7 +466,8 @@ export async function runMain({ config, options = {}, logger }) {
     logger.warn('尚无基线记录且 initialLookbackDays=0：本次仅建立基线，不审查历史提交');
     const res = await runBaseline({ config, client, user, logger, projectFilters });
     summary.baselineOnly = true;
-    summary.projects = res.projects.map((p) => ({ id: p.id, pathWithNamespace: p.pathWithNamespace, status: p.status, reviewedBranches: [], failedBranches: [], pendingMrs: 0 }));
+    summary.projects = res.projects.map((p) => ({ id: p.id, pathWithNamespace: p.pathWithNamespace, status: p.status, branches: p.branches || 0, reviewedBranches: [], failedBranches: [], pendingMrs: 0 }));
+    summary.errors = (res.errors || []).map((e) => ({ project: e.project || null, branch: null, stage: 'baseline', error: e.error || String(e) }));
     summary.finishedAt = nowIso();
     return summary;
   }
@@ -493,7 +494,7 @@ export async function runMain({ config, options = {}, logger }) {
     const wasActive = prevInScope[String(project.id)] === true;
     logger.info(`=== 项目 ${project.pathWithNamespace} (${project.id})${wasActive ? '' : ' [首次/重新纳入]'} ===`);
     try {
-      await processProject({ project, state, wasActive, options, config, client, user, logger, summary, runId });
+      await processProject({ project, state, wasActive, options, config, client, user, logger, summary, runId, env: options.env });
     } catch (err) {
       logger.error(`项目 ${project.pathWithNamespace} 处理异常: ${err.message}`);
       summary.errors.push({ project: project.pathWithNamespace, stage: 'project', error: err.message });
