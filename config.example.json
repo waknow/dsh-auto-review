@@ -1,41 +1,32 @@
 {
+  "workspace": {
+    "includeProjects": [],
+    "excludeProjects": [],
+    "requireGitLabRemote": true,
+    "includeArchived": false,
+    "remote": "origin"
+  },
   "gitlab": {
     "baseUrl": "https://gitlab.next-stage.com.cn",
     "username": "zhumq",
     "token": "",
     "tokenEnv": "GITLAB_TOKEN",
     "useGlabConfig": true,
-    "projectLookbackDays": 30,
     "authorScope": "all",
     "authorEmails": [],
     "authorNames": [],
-    "includeProjects": [],
-    "excludeProjects": [],
-    "includeArchived": false,
-    "maxProjects": 50,
-    "minAccessLevel": 30,
-    "eventsMaxPages": 30
+    "apiTimeoutMs": 30000
   },
   "review": {
+    "agentPreset": "",
+    "timeoutMs": 900000,
+    "reportDir": ".auto-review",
+    "reportFile": "report.json",
     "initialLookbackDays": 0,
     "timeWindowSlackHours": 12,
     "maxCommitsPerReview": 20,
     "maxDiffBytes": 120000,
-    "extraInstructions": "请用简体中文撰写审查报告中的 summary、findings 的 title/detail 以及 notes。",
-    "reviewer": {
-      "backend": "dsh",
-      "command": "dsh",
-      "args": [],
-      "profile": "headless",
-      "permissionMode": "workspace-write",
-      "approvalPolicy": "never",
-      "apiKeyEnv": "OPENCODE_GO_API_KEY",
-      "credentialsFile": "~/.dsh/.credentials.yaml",
-      "timeoutMs": 900000,
-      "reportDir": ".auto-review",
-      "reportFile": "report.json",
-      "extraArgs": []
-    }
+    "extraInstructions": "请用简体中文撰写审查报告中的 summary、findings 的 title/detail 以及 notes。"
   },
   "output": {
     "branchPrefix": "auto-review/",
@@ -58,16 +49,12 @@
     "cacheDir": "~/.cache/auto-review",
     "logDir": "",
     "maxParallel": 1,
-    "cloneFilter": "blob:none",
     "gitTimeoutMs": 300000,
-    "keepWorktrees": false,
     "runLogKeep": 60
   },
   "schedule": {
+    "enabled": true,
     "cron": "30 2 * * *",
-    "timeZone": "Asia/Shanghai",
-    "proxy": "http://127.0.0.1:7890",
-    "noProxy": "gitlab.next-stage.com.cn,192.168.1.200,next-stage.com.cn,localhost,127.0.0.1,::1",
-    "nodeExtraCaCerts": ""
+    "timeZone": "Asia/Shanghai"
   }
 }

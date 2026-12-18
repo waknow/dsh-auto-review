@@ -4,7 +4,7 @@ import { ensureDir, readJson, writeJsonAtomic, nowIso } from './util.js';
 
 export function createEmptyState() {
   return {
-    version: 1,
+    version: 2,
     lastRunAt: null,
     lastBaselineAt: null,
     projects: {},
@@ -19,7 +19,7 @@ export function normalizeState(state) {
   return {
     ...base,
     ...s,
-    version: 1,
+    version: 2,
     projects: s.projects && typeof s.projects === 'object' ? s.projects : {},
     pendingMrs: s.pendingMrs && typeof s.pendingMrs === 'object' ? s.pendingMrs : {},
   };
@@ -41,14 +41,17 @@ export function saveState(stateFile, state) {
   writeJsonAtomic(stateFile, state);
 }
 
-export function getProjectState(state, projectId) {
-  return state.projects[String(projectId)] || null;
+export function getProjectState(state, projectKey) {
+  return state.projects[String(projectKey)] || null;
 }
 
-export function upsertProjectState(state, projectId, patch) {
-  const key = String(projectId);
+export function upsertProjectState(state, projectKey, patch) {
+  const key = String(projectKey);
   const prev = state.projects[key] || {
-    id: Number(projectId),
+    workspaceId: key,
+    id: key,
+    title: null,
+    path: null,
     pathWithNamespace: null,
     defaultBranch: null,
     seenRefs: {},
@@ -58,7 +61,7 @@ export function upsertProjectState(state, projectId, patch) {
     inScope: false,
     lastError: null,
   };
-  const next = { ...prev, ...patch, id: Number(projectId) };
+  const next = { ...prev, ...patch, workspaceId: key, id: key };
   state.projects[key] = next;
   return next;
 }
@@ -69,21 +72,21 @@ export function trimReviewedCommits(list, max = 3000) {
   return arr.slice(arr.length - max);
 }
 
-export function markCommitsReviewed(state, projectId, shas) {
-  const key = String(projectId);
-  const prev = state.projects[key] || upsertProjectState(state, projectId, {});
+export function markCommitsReviewed(state, projectKey, shas) {
+  const key = String(projectKey);
+  const prev = state.projects[key] || upsertProjectState(state, projectKey, {});
   const set = new Set(prev.reviewedCommits || []);
   for (const sha of shas || []) if (sha) set.add(sha);
   prev.reviewedCommits = trimReviewedCommits([...set]);
   return prev.reviewedCommits;
 }
 
-export function setPendingMr(state, projectId, pending) {
-  state.pendingMrs[String(projectId)] = { ...pending, createdAt: pending.createdAt || nowIso() };
+export function setPendingMr(state, projectKey, pending) {
+  state.pendingMrs[String(projectKey)] = { ...pending, createdAt: pending.createdAt || nowIso() };
 }
 
-export function clearPendingMr(state, projectId) {
-  delete state.pendingMrs[String(projectId)];
+export function clearPendingMr(state, projectKey) {
+  delete state.pendingMrs[String(projectKey)];
 }
 
 export function summarizeState(state) {

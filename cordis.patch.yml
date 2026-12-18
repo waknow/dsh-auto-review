@@ -1,7 +1,9 @@
 # dsh-auto-review bundle patch: one dual-face plugin row.
 # The Host half (exports ".") mounts the auto-review service, /auto-review/*
-# routes, the auto_review agent tool, and the built-in nightly scheduler.
-# The browser half (exports "./client") adds the sidebar entry and dashboard.
+# routes (status/config/run/baseline/sync), the auto_review agent tool, and the
+# upper-layer controller that maintains DSH Automation (Schedule) tasks.
+# The browser half (exports "./client") adds the sidebar entry, dashboard and
+# configuration page.
 - insert:
     - id: dsh-auto-review
       name: '@local/dsh-auto-review'
@@ -10,10 +12,9 @@
         configFile: ''
         # Register the model-facing auto_review tool.
         agentTool: true
-        # Built-in nightly scheduler (runs while the DSH Host is running).
+        # Managed DSH Automation (Schedule) tasks; Schedule performs the execution.
         scheduler:
           enabled: true
           # Empty = config.json schedule.cron; timeZone empty = schedule.timeZone.
           cron: ''
           timeZone: ''
-          runOnStart: false

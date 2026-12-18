@@ -1,4 +1,4 @@
-/** HTTP surface of the auto-review plugin: /auto-review/status, /auto-review/run, /auto-review/baseline. */
+/** HTTP surface of the auto-review plugin: /auto-review/status, config, run, baseline. */
 import { readJsonBody, writeOk, writeError, isSameOrigin } from './http.js';
 
 export const ROUTE_PREFIX = '/auto-review';
@@ -19,6 +19,10 @@ export async function handleAutoReviewRequest(service, req, res) {
   try {
     if (method === 'GET' && (sub === '' || sub === 'status')) {
       writeOk(res, await service.status());
+      return;
+    }
+    if (method === 'GET' && sub === 'config') {
+      writeOk(res, await service.getConfigForUi());
       return;
     }
     if (method !== 'POST') {
@@ -46,6 +50,23 @@ export async function handleAutoReviewRequest(service, req, res) {
       writeError(res, 'bad-request', 'body must be a JSON object', 400);
       return;
     }
+    if (sub === 'config') {
+      if (typeof body.config !== 'object' || body.config === null || Array.isArray(body.config)) {
+        writeError(res, 'bad-request', 'config must be a JSON object', 400);
+        return;
+      }
+      try {
+        const value = await service.updateConfig({ config: body.config, clearToken: body.clearToken === true });
+        writeOk(res, value);
+      } catch (err) {
+        if (err?.code === 'invalid-config') {
+          writeError(res, 'invalid-config', err.message || 'invalid config', 400);
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
     const projects = normalizeProjects(body.projects);
     if (projects === null) {
       writeError(res, 'bad-request', 'projects must be an array of strings', 400);
@@ -60,6 +81,11 @@ export async function handleAutoReviewRequest(service, req, res) {
         return;
       }
       writeOk(res, { job: started.job });
+      return;
+    }
+    if (sub === 'sync') {
+      const scheduler = await service.syncScheduler();
+      writeOk(res, { scheduler });
       return;
     }
     if (sub === 'baseline') {

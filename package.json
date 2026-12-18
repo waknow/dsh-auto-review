@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-auto-review",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "GitLab auto code review as a DSH plugin: reviews new commits in recently contributed projects nightly, opens fix MRs assigned to the user, and adds the auto_review tool plus a dashboard.",
+  "description": "Workspace auto code review as a DSH plugin: reviews new commits of Workspace projects in-process, runs each review in a temporary worktree, opens fix MRs assigned to the user, and maintains per-project DSH Automation tasks.",
   "type": "module",
   "exports": {
     ".": "./index.js",
@@ -16,7 +16,6 @@
     "client.js",
     "host",
     "src",
-    "bin",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
@@ -25,18 +24,11 @@
     "README.md",
     "package.json"
   ],
-  "bin": {
-    "auto-review": "bin/auto-review.js"
-  },
   "scripts": {
-    "test": "node --test test/e2e.test.js test/reviewer.test.js test/schedule.test.js test/plugin.test.js",
-    "test:core": "node --test test/e2e.test.js test/reviewer.test.js",
-    "test:plugin": "node --test test/schedule.test.js test/plugin.test.js",
-    "check": "for f in index.js client.js host/*.js src/*.js bin/*.js; do node --check \"$f\" || exit 1; done",
-    "doctor": "node bin/auto-review.js doctor",
-    "status": "node bin/auto-review.js status",
-    "baseline": "node bin/auto-review.js baseline",
-    "run": "node bin/auto-review.js run"
+    "test": "node --test test/config.test.js test/reviewer.test.js test/schedule.test.js test/workspace.test.js test/plugin.test.js",
+    "test:core": "node --test test/reviewer.test.js test/workspace.test.js",
+    "test:plugin": "node --test test/schedule.test.js test/config.test.js test/plugin.test.js",
+    "check": "for f in index.js client.js host/*.js src/*.js; do node --check \"$f\" || exit 1; done"
   },
   "engines": {
     "node": ">=22",

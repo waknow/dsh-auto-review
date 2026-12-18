@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Auto code review",
-    "description": "Monitors recently contributed GitLab projects, automatically reviews new commits overnight and opens fix merge requests assigned to you. Provides the auto_review tool, a sidebar dashboard and a built-in nightly scheduler; relies on config.json plus the DSH and proxy environment; never merges automatically."
+    "description": "Maintains projects registered in the DSH Workspace: reviews new commits in-process in the current DSH instance, runs each review in a temporary Git worktree that is removed afterwards, places review sessions under their project, and opens fix merge requests assigned to you. Provides the auto_review tool, a sidebar dashboard with a configuration page, and maintains one DSH Automation (Schedule) task per project; relies on config.json and GitLab credentials; never merges automatically."
   }
 }

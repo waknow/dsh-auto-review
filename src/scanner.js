@@ -70,9 +70,9 @@ function sortBranches(branches, defaultBranch) {
  * Returns { baselineOnly, branches: [{ branch, headSha, baseSha, mode, commits, total, truncatedCount }] }.
  */
 export async function planProject(options) {
-  const { mirror, project, projectState, wasActive, globalLastRunAt, config, user, bot, logger } = options;
+  const { repoDir, remote = 'origin', project, projectState, wasActive, globalLastRunAt, config, user, bot, logger } = options;
   const skipGlobs = config.output.skipBranches || [];
-  const allBranches = await listRemoteBranches(mirror);
+  const allBranches = await listRemoteBranches(repoDir, { remote });
   const branches = sortBranches(allBranches.filter((b) => !matchesSkipBranch(b.name, skipGlobs)), project.defaultBranch);
   const reviewedSet = new Set(projectState?.reviewedCommits || []);
   const inRunSet = new Set();
@@ -94,7 +94,7 @@ export async function planProject(options) {
     let base = baseSha;
     if (!base) {
       const oldest = picked[picked.length - 1];
-      base = await parentOf(mirror, oldest.sha);
+      base = await parentOf(repoDir, oldest.sha);
     }
     if (truncatedCount > 0) {
       logger?.warn?.(`分支 ${branch} 待审查提交 ${selected.length} 个，超过 maxCommitsPerReview=${maxCommits}，仅审查最新 ${picked.length} 个`);
@@ -124,7 +124,7 @@ export async function planProject(options) {
     for (const branch of branches) {
       let rawCommits;
       try {
-        rawCommits = await logCommits(mirror, { headSha: branch.sha, since });
+        rawCommits = await logCommits(repoDir, { headSha: branch.sha, since });
       } catch (err) {
         logger?.warn?.(`分支 ${branch.name} 日志读取失败: ${err.message}`);
         continue;
@@ -142,27 +142,27 @@ export async function planProject(options) {
     let baseSha = null;
     try {
       if (oldSha) {
-        const ancestor = await isAncestor(mirror, oldSha, branch.sha);
+        const ancestor = await isAncestor(repoDir, oldSha, branch.sha);
         if (ancestor) {
           mode = 'range';
           baseSha = oldSha;
-          rawCommits = await logCommits(mirror, { headSha: branch.sha, excludeShas: [oldSha] });
+          rawCommits = await logCommits(repoDir, { headSha: branch.sha, excludeShas: [oldSha] });
         } else {
           mode = 'rewritten';
           const since = projectState?.lastScannedAt
             ? new Date(Date.parse(projectState.lastScannedAt) - slackMs).toISOString()
             : undefined;
-          rawCommits = await logCommits(mirror, { headSha: branch.sha, excludeShas: [oldSha], since });
+          rawCommits = await logCommits(repoDir, { headSha: branch.sha, excludeShas: [oldSha], since });
         }
       } else {
         mode = 'new-branch';
         if (seenShas.length) {
-          rawCommits = await logCommits(mirror, { headSha: branch.sha, excludeShas: seenShas });
+          rawCommits = await logCommits(repoDir, { headSha: branch.sha, excludeShas: seenShas });
         } else {
           const since = projectState?.lastScannedAt
             ? new Date(Date.parse(projectState.lastScannedAt) - slackMs).toISOString()
             : undefined;
-          rawCommits = await logCommits(mirror, { headSha: branch.sha, since });
+          rawCommits = await logCommits(repoDir, { headSha: branch.sha, since });
         }
       }
     } catch (err) {

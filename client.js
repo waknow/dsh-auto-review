@@ -19,7 +19,7 @@ window.__ModuleLoader__.load({
     const DICT = {
       'panel.label': ['自动代码审查', 'Auto code review'],
       'page.title': ['自动代码审查', 'Auto code review'],
-      'page.subtitle': ['监控最近贡献的 GitLab 项目，自动审查新提交并创建修复 MR（不会自动合并）。', 'Reviews new commits in recently contributed GitLab projects and opens fix MRs (never auto-merges).'],
+      'page.subtitle': ['维护 DSH 工作区中的项目：在当前 DSH 实例内审查新提交、使用独立 worktree 并自动清理，创建修复 MR（不会自动合并）。', 'Maintains DSH Workspace projects: reviews new commits in-process inside this DSH instance, uses a temporary worktree that is removed afterwards, and opens fix MRs (never auto-merges).'],
       'loading': ['正在加载状态…', 'Loading status…'],
       'loadFailed': ['状态加载失败', 'Failed to load status'],
       'refreshFailed': ['刷新状态失败', 'Failed to refresh status'],
@@ -123,7 +123,7 @@ window.__ModuleLoader__.load({
       'pending.target': ['目标分支', 'Target branch'],
       'pending.createdAt': ['创建于 {{time}}', 'Created {{time}}'],
       'projects.empty': ['还没有发现监控项目', 'No projects discovered yet'],
-      'projects.emptyHint': ['请检查 config.json 与凭据（glab/GITLAB_TOKEN），然后建立基线或等待调度运行。', 'Check config.json and credentials (glab/GITLAB_TOKEN), then establish a baseline or wait for the scheduler.'],
+      'projects.emptyHint': ['请先在工作区中添加项目，并确认项目是带有 Git remote 的 Git 仓库。', 'Add projects to the DSH Workspace and make sure each is a Git repository with a remote.'],
       'projects.defaultBranch': ['默认分支', 'Default branch'],
       'projects.branches': ['{{count}} 个分支', '{{count}} branches'],
       'projects.commits': ['{{count}} 个提交', '{{count}} commits'],
@@ -133,6 +133,13 @@ window.__ModuleLoader__.load({
       'projects.lastScanned': ['最近扫描', 'Last scanned'],
       'projects.neverScanned': ['尚未扫描', 'Never scanned'],
       'projects.error': ['最近错误', 'Last error'],
+      'projects.task': ['自动化任务', 'Automation'],
+      'projects.taskActive': ['已同步', 'Active'],
+      'projects.taskPaused': ['已暂停', 'Paused'],
+      'projects.taskMissing': ['未同步', 'Not synced'],
+      'projects.skipped': ['已跳过', 'Skipped'],
+      'projects.skipReason': ['跳过原因', 'Skip reason'],
+      'projects.path': ['路径', 'Path'],
       'recent.empty': ['还没有真实运行记录', 'No real runs recorded yet'],
       'recent.emptyHint': ['预览不会写入运行记录；执行「立即运行」或等待夜间调度后会显示在这里。', 'Previews are not recorded; run now or wait for the nightly schedule to see runs here.'],
       'recent.projects': ['项目 {{count}}', '{{count}} projects'],
@@ -147,11 +154,169 @@ window.__ModuleLoader__.load({
       'recent.dryRun': ['预览', 'Preview'],
       'footer.config': ['配置文件：{{path}}', 'Config file: {{path}}'],
       'footer.stateDir': ['状态目录：{{path}}', 'State directory: {{path}}'],
-      'footer.hint': ['调度由 config.json 的 schedule.cron/timeZone 或插件行配置 scheduler.cron/timeZone 决定（行配置优先）；修改调度后需重载插件生效。审查范围由 gitlab.authorScope（all/self）控制；其他设置在下次任务开始时自动读取生效。', 'Scheduling comes from schedule.cron/timeZone in config.json or scheduler.cron/timeZone in the plugin row (row config wins); reload the plugin after changing the schedule. Review scope is controlled by gitlab.authorScope (all/self); other settings are read automatically when the next job starts.'],
       'footer.notFound': ['未找到 config.json；请先按 README 创建配置。', 'config.json not found; create it as described in the README.'],
       'duration.s': ['{{seconds}} 秒', '{{seconds}}s'],
       'duration.ms': ['{{minutes}} 分 {{seconds}} 秒', '{{minutes}}m {{seconds}}s'],
       'duration.hm': ['{{hours}} 时 {{minutes}} 分', '{{hours}}h {{minutes}}m'],
+      'tab.dashboard': ['运行状态', 'Status'],
+      'tab.config': ['配置', 'Configuration'],
+      'tabs.label': ['页面切换', 'Page sections'],
+      'page.configTitle': ['配置', 'Configuration'],
+      'page.configSubtitle': ['通过表单修改 config.json，保存后立即生效；调度配置会自动重新同步。', 'Edit config.json through this form. Saved values take effect immediately and scheduling is resynchronized.'],
+      'config.loading': ['正在加载配置…', 'Loading configuration…'],
+      'config.loadFailed': ['配置加载失败', 'Failed to load configuration'],
+      'config.path': ['配置文件：{{path}}', 'Config file: {{path}}'],
+      'config.missingHint': ['配置文件不存在，保存后会创建它。', 'The config file does not exist yet; saving creates it.'],
+      'config.save': ['保存配置', 'Save configuration'],
+      'config.saving': ['正在保存…', 'Saving…'],
+      'config.reset': ['重置', 'Reset'],
+      'config.dirty': ['有未保存的更改', 'Unsaved changes'],
+      'config.upToDate': ['所有更改已保存', 'All changes saved'],
+      'config.saved': ['配置已保存。', 'Configuration saved.'],
+      'config.saveFailed': ['保存配置失败', 'Failed to save configuration'],
+      'config.validationFailed': ['配置校验失败', 'Configuration validation failed'],
+      'config.resetConfirm': ['放弃当前未保存的更改并恢复为已保存的配置？', 'Discard unsaved changes and restore the saved configuration?'],
+      'config.numberInvalid': ['{{field}} 必须是数字。', '{{field}} must be a number.'],
+      'config.nextRun': ['下次调度：{{time}}', 'Next run: {{time}}'],
+      'config.schedulerMode': ['当前调度方式：{{mode}}', 'Active scheduler: {{mode}}'],
+      'config.schedulerMode.dsh': ['DSH 自动化任务', 'DSH Automation tasks'],
+      'config.schedulerMode.builtin': ['插件内置调度器', 'Plugin built-in scheduler'],
+      'config.schedulerMode.fallback': ['DSH 自动化任务不可用，已回退内置调度器', 'DSH Automation tasks unavailable; using the built-in scheduler'],
+      'config.schedulerError': ['调度错误：{{message}}', 'Scheduler error: {{message}}'],
+      'config.schedulerTasks': ['受管自动化任务：{{count}} 个', 'Managed automation tasks: {{count}}'],
+      'config.schedulerUnavailable': ['DSH 自动化任务服务不可用', 'DSH Automation tasks service unavailable'],
+      'config.rowOverride': ['插件行配置覆盖了 {{field}}，在配置页修改该项不会生效。', 'Plugin row config overrides {{field}}; changes here will not take effect.'],
+      'config.rowOverride.enabled': ['schedule.enabled（调度启用）', 'schedule.enabled'],
+      'config.rowOverride.cron': ['schedule.cron（调度表达式）', 'schedule.cron'],
+      'config.rowOverride.timeZone': ['schedule.timeZone（时区）', 'schedule.timeZone'],
+      'config.tokenPlaceholderSet': ['已配置（留空保持不变）', 'Configured (leave blank to keep)'],
+      'config.tokenPlaceholderEmpty': ['未配置', 'Not configured'],
+      'config.tokenClear': ['清除已保存的 Token', 'Clear saved token'],
+      'config.option.backend.dsh': ['dsh（DSH headless）', 'dsh (DSH headless)'],
+      'config.option.backend.custom': ['custom（自定义命令）', 'custom (custom command)'],
+      'config.option.target.source': ['source（被审查分支）', 'source (reviewed branch)'],
+      'config.option.target.default': ['default（项目默认分支）', 'default (project default branch)'],
+      'config.section.workspace': ['工作区项目', 'Workspace projects'],
+      'config.section.gitlab': ['GitLab', 'GitLab'],
+      'config.section.review': ['审查', 'Review'],
+      'config.section.reviewer': ['审查器', 'Reviewer'],
+      'config.section.output': ['输出与 Bot', 'Output and bot'],
+      'config.section.runtime': ['运行时', 'Runtime'],
+      'config.section.schedule': ['定时运行', 'Schedule'],
+      'config.field.gitlab.baseUrl': ['GitLab 地址', 'GitLab URL'],
+      'config.field.gitlab.username': ['用户名', 'Username'],
+      'config.field.gitlab.token': ['GitLab Token', 'GitLab token'],
+      'config.field.gitlab.tokenEnv': ['Token 环境变量', 'Token env var'],
+      'config.field.gitlab.useGlabConfig': ['使用 glab 配置', 'Use glab config'],
+      'config.field.gitlab.projectLookbackDays': ['贡献回看天数', 'Contribution lookback days'],
+      'config.field.gitlab.authorScope': ['审查范围', 'Author scope'],
+      'config.field.gitlab.authorEmails': ['本人邮箱', 'Author emails'],
+      'config.field.gitlab.authorNames': ['本人姓名', 'Author names'],
+      'config.field.gitlab.includeProjects': ['包含项目', 'Include projects'],
+      'config.field.gitlab.excludeProjects': ['排除项目', 'Exclude projects'],
+      'config.field.gitlab.includeArchived': ['包含归档项目', 'Include archived projects'],
+      'config.field.gitlab.maxProjects': ['单次最多项目数', 'Max projects per run'],
+      'config.field.gitlab.minAccessLevel': ['最低权限级别', 'Minimum access level'],
+      'config.field.gitlab.eventsMaxPages': ['Events 最大页数', 'Max event pages'],
+      'config.field.review.initialLookbackDays': ['初始回看天数', 'Initial lookback days'],
+      'config.field.review.timeWindowSlackHours': ['时间窗口冗余小时', 'Time window slack hours'],
+      'config.field.review.maxCommitsPerReview': ['单分支最多提交数', 'Max commits per review'],
+      'config.field.review.maxDiffBytes': ['diff 最大字节数', 'Max diff bytes'],
+      'config.field.review.extraInstructions': ['附加审查说明', 'Extra review instructions'],
+      'config.field.review.reviewer.backend': ['审查器后端', 'Reviewer backend'],
+      'config.field.review.reviewer.command': ['审查器命令', 'Reviewer command'],
+      'config.field.review.reviewer.args': ['审查器参数', 'Reviewer args'],
+      'config.field.review.reviewer.profile': ['DSH Profile', 'DSH profile'],
+      'config.field.review.reviewer.permissionMode': ['权限模式', 'Permission mode'],
+      'config.field.review.reviewer.approvalPolicy': ['审批策略', 'Approval policy'],
+      'config.field.review.reviewer.apiKeyEnv': ['模型 API Key 环境变量', 'Model API key env var'],
+      'config.field.review.reviewer.credentialsFile': ['凭据文件', 'Credentials file'],
+      'config.field.review.reviewer.timeoutMs': ['单分支审查超时（毫秒）', 'Review timeout (ms)'],
+      'config.field.review.reviewer.reportDir': ['报告目录', 'Report directory'],
+      'config.field.review.reviewer.reportFile': ['报告文件名', 'Report file'],
+      'config.field.review.reviewer.extraArgs': ['额外参数', 'Extra args'],
+      'config.field.workspace.includeProjects': ['包含项目', 'Include projects'],
+      'config.field.workspace.excludeProjects': ['排除项目', 'Exclude projects'],
+      'config.field.workspace.requireGitLabRemote': ['仅保留 GitLab 仓库', 'Only GitLab repositories'],
+      'config.field.workspace.includeArchived': ['包含归档项目', 'Include archived projects'],
+      'config.field.workspace.remote': ['Git remote 名称', 'Git remote name'],
+      'config.field.gitlab.apiTimeoutMs': ['GitLab API 超时（毫秒）', 'GitLab API timeout (ms)'],
+      'config.field.review.timeoutMs': ['单次审查超时（毫秒）', 'Review timeout (ms)'],
+      'config.field.review.reportDir': ['报告目录', 'Report directory'],
+      'config.field.review.reportFile': ['报告文件名', 'Report file'],
+      'config.field.review.agentPreset': ['审查 Agent Preset', 'Review agent preset'],
+      'config.field.output.branchPrefix': ['修复分支前缀', 'Fix branch prefix'],
+      'config.field.output.skipBranches': ['跳过的分支', 'Skip branches'],
+      'config.field.output.targetBranch': ['MR 目标分支', 'MR target branch'],
+      'config.field.output.assignToSelf': ['指派给本人', 'Assign to me'],
+      'config.field.output.requestSelfReview': ['请求本人评审', 'Request my review'],
+      'config.field.output.labels': ['MR 标签', 'MR labels'],
+      'config.field.output.createIssueWhenNoFix': ['无修复时创建 Issue', 'Create issue when there is no fix'],
+      'config.field.output.issueLabels': ['Issue 标签', 'Issue labels'],
+      'config.field.bot.name': ['Bot 名称', 'Bot name'],
+      'config.field.bot.email': ['Bot 邮箱', 'Bot email'],
+      'config.field.runtime.stateDir': ['状态目录', 'State directory'],
+      'config.field.runtime.cacheDir': ['缓存目录', 'Cache directory'],
+      'config.field.runtime.logDir': ['日志目录', 'Log directory'],
+      'config.field.runtime.maxParallel': ['最大并行数', 'Max parallel'],
+      'config.field.runtime.cloneFilter': ['Clone 过滤', 'Clone filter'],
+      'config.field.runtime.gitTimeoutMs': ['Git 超时（毫秒）', 'Git timeout (ms)'],
+      'config.field.runtime.keepWorktrees': ['保留临时 worktree', 'Keep worktrees'],
+      'config.field.runtime.runLogKeep': ['保留运行记录数', 'Kept run logs'],
+      'config.field.schedule.enabled': ['启用定时运行', 'Enable scheduled runs'],
+      'config.field.schedule.mode': ['调度方式', 'Scheduler mode'],
+      'config.field.schedule.cron': ['Cron 表达式', 'Cron expression'],
+      'config.field.schedule.timeZone': ['时区', 'Time zone'],
+      'config.field.schedule.proxy': ['HTTP 代理', 'HTTP proxy'],
+      'config.field.schedule.noProxy': ['NO_PROXY', 'NO_PROXY'],
+      'config.field.schedule.nodeExtraCaCerts': ['额外 CA 证书', 'Extra CA certificates'],
+      'config.hint.gitlab.baseUrl': ['例如 https://gitlab.next-stage.com.cn；API 直连不走代理。', 'For example https://gitlab.next-stage.com.cn; the API connects directly without a proxy.'],
+      'config.hint.gitlab.username': ['仅用于展示与辅助，实际用户取自 /user。', 'Display/helper only; the actual user comes from /user.'],
+      'config.hint.gitlab.token': ['留空保持现有值；也可通过环境变量或 glab 配置提供。', 'Leave blank to keep the current value; an env var or glab config can also provide it.'],
+      'config.hint.gitlab.tokenEnv': ['读取该环境变量中的 token（默认 GITLAB_TOKEN）。', 'Reads the token from this environment variable (default GITLAB_TOKEN).'],
+      'config.hint.gitlab.useGlabConfig': ['未配置 token 时从 glab 配置读取。', 'Falls back to the glab config when no token is set.'],
+      'config.hint.gitlab.projectLookbackDays': ['只看最近 N 天有本人贡献事件的项目。', 'Only considers projects with your contributions in the last N days.'],
+      'config.hint.gitlab.authorScope': ['all 审查新提交的全部作者；self 只审查本人提交。', 'all reviews every author of new commits; self reviews only your commits.'],
+      'config.hint.gitlab.authorEmails': ['每行一个；self 模式补充匹配（忽略大小写）。', 'One per line; extra self-mode matching (case-insensitive).'],
+      'config.hint.gitlab.authorNames': ['每行一个；self 模式补充匹配（精确姓名）。', 'One per line; extra self-mode matching (exact name).'],
+      'config.hint.gitlab.includeProjects': ['每行一个 id 或 path_with_namespace，支持 * 通配；非空时不再查询 events。', 'One id or path_with_namespace per line, * supported; when set, events are not queried.'],
+      'config.hint.gitlab.excludeProjects': ['每行一个 id 或 path_with_namespace，支持 * 通配。', 'One id or path_with_namespace per line, * supported.'],
+      'config.hint.gitlab.minAccessLevel': ['低于该 GitLab access_level 的项目跳过（Developer=30）。', 'Projects below this GitLab access_level are skipped (Developer=30).'],
+      'config.hint.review.initialLookbackDays': ['仅在首次运行（无 lastRunAt）时生效；0 表示只建立基线。', 'Only used on the first run (no lastRunAt); 0 means baseline only.'],
+      'config.hint.review.timeWindowSlackHours': ['新项目或 force-push 时额外回看的小时数。', 'Extra hours looked back for new projects or force-pushes.'],
+      'config.hint.review.maxDiffBytes': ['提示词中的 diff 超出时截断。', 'Truncates the diff in the prompt when it exceeds this size.'],
+      'config.hint.review.extraInstructions': ['追加给审查器的说明，例如报告语言要求。', 'Extra instructions for the reviewer, such as report language requirements.'],
+      'config.hint.review.reviewer.command': ['dsh 后端为 dsh；custom 时为自定义可执行文件。', 'dsh for the dsh backend; a custom executable for custom.'],
+      'config.hint.review.reviewer.args': ['每行一个参数；主要供 custom 后端使用。', 'One argument per line; mainly for the custom backend.'],
+      'config.hint.review.reviewer.credentialsFile': ['环境变量缺失时从该 YAML 的 refs 段读取。', 'When the env var is missing, reads the refs section of this YAML file.'],
+      'config.hint.review.reviewer.reportDir': ['审查报告在临时工作区中的相对目录（不纳入提交）。', 'Relative report directory in the temporary worktree (never committed).'],
+      'config.hint.review.reviewer.extraArgs': ['每行一个参数。', 'One argument per line.'],
+      'config.hint.output.skipBranches': ['每行一个 glob。', 'One glob per line.'],
+      'config.hint.output.labels': ['每行一个；项目内需已存在。', 'One per line; each label must exist in the project.'],
+      'config.hint.output.issueLabels': ['每行一个。', 'One per line.'],
+      'config.hint.runtime.stateDir': ['state.json、运行报告与日志默认存放位置。', 'Default location for state.json, run reports, and logs.'],
+      'config.hint.runtime.cacheDir': ['bare 镜像仓库与临时 worktree。', 'Bare mirrors and temporary worktrees.'],
+      'config.hint.runtime.logDir': ['留空使用 <stateDir>/logs。', 'Leave blank to use <stateDir>/logs.'],
+      'config.hint.runtime.maxParallel': ['当前实现串行执行，保留配置。', 'The current implementation runs serially; kept for configuration.'],
+      'config.hint.runtime.cloneFilter': ['默认 blob:none；留空使用完整 clone。', 'Defaults to blob:none; blank uses a full clone.'],
+      'config.hint.runtime.keepWorktrees': ['调试用；开启后审查结束不清理工作区。', 'Debugging only; keeps worktrees after the review.'],
+      'config.hint.workspace.includeProjects': ['每行一个工作区项目 id、标题或路径，支持 * 通配；留空表示全部工作区项目。', 'One workspace project id, title, or path per line; * supported. Empty means every workspace project.'],
+      'config.hint.workspace.excludeProjects': ['每行一个工作区项目 id、标题或路径，支持 * 通配。', 'One workspace project id, title, or path per line; * supported.'],
+      'config.hint.workspace.requireGitLabRemote': ['开启时跳过 remote 主机不是 gitlab.baseUrl 主机的项目。', 'When on, projects whose remote host differs from gitlab.baseUrl are skipped.'],
+      'config.hint.workspace.includeArchived': ['默认跳过 GitLab 已归档项目。', 'GitLab archived projects are skipped by default.'],
+      'config.hint.workspace.remote': ['用于 fetch 与推送分支的 git remote 名称。', 'Git remote name used to fetch and push branches.'],
+      'config.hint.review.timeoutMs': ['单个分支在进程内审查会话的等待超时。', 'Timeout for one in-process review session turn.'],
+      'config.hint.review.reportDir': ['审查报告在临时 worktree 中的相对目录（不纳入提交）。', 'Relative report directory in the temporary worktree (never committed).'],
+      'config.hint.review.reportFile': ['审查会话写出的 JSON 报告文件名。', 'JSON report filename written by the review session.'],
+      'config.hint.review.agentPreset': ['留空使用 DSH 默认 Agent preset。', 'Leave blank to use the DSH default Agent preset.'],
+      'config.hint.schedule.enabled': ['关闭后插件会暂停所有受管 DSH 自动化任务。', 'When off, the plugin pauses every managed DSH Automation task.'],
+      'config.hint.schedule.mode': ['dsh：在 DSH 自动化任务中同步受管任务，到点由新会话调用 auto_review（多一次模型调用）；builtin：Host 进程内直接触发，不经过模型（切换到 builtin 会删除受管的 DSH 自动化任务及其历史）。', 'dsh: syncs a managed DSH Automation task whose new session calls auto_review (one extra model turn); builtin: triggers directly inside the Host process without a model (switching to builtin deletes the managed DSH Automation task and its history).'],
+      'config.hint.schedule.cron': ['5 字段（分 时 日 月 周），如 30 2 * * *；支持 @daily 等简写。', 'Five fields (minute hour day-of-month month day-of-week), e.g. 30 2 * * *; aliases like @daily are accepted.'],
+      'config.hint.schedule.timeZone': ['IANA 时区，如 Asia/Shanghai。', 'IANA time zone, e.g. Asia/Shanghai.'],
+      'config.hint.schedule.proxy': ['审查器访问外网模型时使用。', 'Used by the reviewer to reach external model APIs.'],
+      'config.hint.schedule.noProxy': ['内网 GitLab 地址需直连。', 'Intranet GitLab addresses must bypass the proxy.'],
+      'config.hint.schedule.nodeExtraCaCerts': ['可选的证书文件路径。', 'Optional certificate file path.'],
+      'footer.hint': ['本插件按工作区项目维护 DSH 自动化任务（Schedule 负责到点执行）；调度配置来自「配置」页的 schedule.* 或插件行 scheduler.*（行配置优先）。审查会话在当前 DSH 实例内运行并直接归属对应项目；每个分支使用独立 worktree，完成后自动删除；审查范围由 gitlab.authorScope（all/self）控制。', 'This plugin maintains DSH Automation (Schedule) tasks per Workspace project; Schedule owns timed execution. Scheduling comes from schedule.* on the Configuration page or the plugin row scheduler.* (row config wins). Review sessions run in-process in this DSH instance and belong to their project; each branch uses a temporary worktree that is removed afterwards. Review scope is controlled by gitlab.authorScope (all/self).'],
     };
 
     const ZH = {};
@@ -160,6 +325,87 @@ window.__ModuleLoader__.load({
       ZH[key] = DICT[key][0];
       EN[key] = DICT[key][1];
     }
+
+    const CONFIG_SECTIONS = [
+      {
+        id: 'workspace',
+        titleKey: 'config.section.workspace',
+        fields: [
+          { path: 'workspace.includeProjects', type: 'list' },
+          { path: 'workspace.excludeProjects', type: 'list' },
+          { path: 'workspace.remote', type: 'text' },
+          { path: 'workspace.requireGitLabRemote', type: 'checkbox' },
+          { path: 'workspace.includeArchived', type: 'checkbox' },
+        ],
+      },
+      {
+        id: 'gitlab',
+        titleKey: 'config.section.gitlab',
+        fields: [
+          { path: 'gitlab.baseUrl', type: 'text' },
+          { path: 'gitlab.username', type: 'text' },
+          { path: 'gitlab.token', type: 'password' },
+          { path: 'gitlab.tokenEnv', type: 'text' },
+          { path: 'gitlab.useGlabConfig', type: 'checkbox' },
+          { path: 'gitlab.apiTimeoutMs', type: 'number' },
+          { path: 'gitlab.authorScope', type: 'select', options: [['all', 'meta.authorScope.all'], ['self', 'meta.authorScope.self']] },
+          { path: 'gitlab.authorEmails', type: 'list' },
+          { path: 'gitlab.authorNames', type: 'list' },
+        ],
+      },
+      {
+        id: 'review',
+        titleKey: 'config.section.review',
+        fields: [
+          { path: 'review.agentPreset', type: 'text' },
+          { path: 'review.timeoutMs', type: 'number' },
+          { path: 'review.reportDir', type: 'text' },
+          { path: 'review.reportFile', type: 'text' },
+          { path: 'review.initialLookbackDays', type: 'number' },
+          { path: 'review.timeWindowSlackHours', type: 'number' },
+          { path: 'review.maxCommitsPerReview', type: 'number' },
+          { path: 'review.maxDiffBytes', type: 'number' },
+          { path: 'review.extraInstructions', type: 'textarea' },
+        ],
+      },
+      {
+        id: 'output',
+        titleKey: 'config.section.output',
+        fields: [
+          { path: 'output.branchPrefix', type: 'text' },
+          { path: 'output.targetBranch', type: 'select', options: [['source', 'config.option.target.source'], ['default', 'config.option.target.default']] },
+          { path: 'output.assignToSelf', type: 'checkbox' },
+          { path: 'output.requestSelfReview', type: 'checkbox' },
+          { path: 'output.createIssueWhenNoFix', type: 'checkbox' },
+          { path: 'output.skipBranches', type: 'list' },
+          { path: 'output.labels', type: 'list' },
+          { path: 'output.issueLabels', type: 'list' },
+          { path: 'bot.name', type: 'text' },
+          { path: 'bot.email', type: 'text' },
+        ],
+      },
+      {
+        id: 'runtime',
+        titleKey: 'config.section.runtime',
+        fields: [
+          { path: 'runtime.stateDir', type: 'text' },
+          { path: 'runtime.cacheDir', type: 'text' },
+          { path: 'runtime.logDir', type: 'text' },
+          { path: 'runtime.maxParallel', type: 'number' },
+          { path: 'runtime.gitTimeoutMs', type: 'number' },
+          { path: 'runtime.runLogKeep', type: 'number' },
+        ],
+      },
+      {
+        id: 'schedule',
+        titleKey: 'config.section.schedule',
+        fields: [
+          { path: 'schedule.enabled', type: 'checkbox' },
+          { path: 'schedule.cron', type: 'text' },
+          { path: 'schedule.timeZone', type: 'text' },
+        ],
+      },
+    ];
 
     // The host locale service is optional at boot; local dictionaries remain the
     // fallback so labels render even before the service is available.
@@ -190,6 +436,10 @@ window.__ModuleLoader__.load({
         });
       }
       return value;
+    }
+
+    function dictHas(key) {
+      return Object.prototype.hasOwnProperty.call(DICT, key);
     }
 
     function useT() {
@@ -232,6 +482,53 @@ window.__ModuleLoader__.load({
       return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
     }
 
+    function cloneJson(value) {
+      if (value === undefined) return undefined;
+      try { return JSON.parse(JSON.stringify(value)); } catch (_) { return value; }
+    }
+
+    function getConfigPathValue(obj, dotted) {
+      let current = obj;
+      const parts = String(dotted).split('.');
+      for (let i = 0; i < parts.length; i += 1) {
+        if (asObject(current) === undefined) return undefined;
+        current = current[parts[i]];
+      }
+      return current;
+    }
+
+    function setConfigPathValueMutable(obj, dotted, value) {
+      const parts = String(dotted).split('.');
+      let current = obj;
+      for (let i = 0; i < parts.length - 1; i += 1) {
+        if (asObject(current[parts[i]]) === undefined) current[parts[i]] = {};
+        current = current[parts[i]];
+      }
+      current[parts[parts.length - 1]] = value;
+    }
+
+    function updateConfigPath(config, dotted, value) {
+      const next = cloneJson(asObject(config) || {});
+      setConfigPathValueMutable(next, dotted, value);
+      return next;
+    }
+
+    function normalizeConfigForSave(config) {
+      const out = cloneJson(asObject(config) || {});
+      for (let s = 0; s < CONFIG_SECTIONS.length; s += 1) {
+        const fields = CONFIG_SECTIONS[s].fields;
+        for (let f = 0; f < fields.length; f += 1) {
+          const field = fields[f];
+          if (field.type === 'list') {
+            const current = getConfigPathValue(out, field.path);
+            const list = asArray(current).map(function trimItem(item) { return String(item).trim(); }).filter(Boolean);
+            setConfigPathValueMutable(out, field.path, list);
+          }
+        }
+      }
+      return out;
+    }
+
     function errorText(error) {
       if (error === null || error === undefined) return '';
       if (typeof error === 'string') return error;
@@ -252,6 +549,13 @@ window.__ModuleLoader__.load({
         try { return JSON.stringify(error); } catch (_) { return String(error); }
       }
       return String(error);
+    }
+
+    function configErrorText(error) {
+      if (error === null || error === undefined) return '';
+      const obj = asObject(error);
+      if (obj !== undefined && typeof obj.message === 'string' && obj.message !== '') return obj.message;
+      return errorText(error);
     }
 
     function errorDetailText(item) {
@@ -431,7 +735,29 @@ window.__ModuleLoader__.load({
     }
 
     function DashboardPage(props) {
-      return h(PageBoundary, null, h(DashboardView, props));
+      const [tab, setTab] = React.useState('dashboard');
+      const [visitedConfig, setVisitedConfig] = React.useState(false);
+      const selectTab = React.useCallback(function selectPageTab(next) {
+        if (next === 'config') setVisitedConfig(true);
+        setTab(next);
+      }, []);
+      return h(PageBoundary, null,
+        h('div', {
+          id: 'ar-tabpanel-dashboard',
+          role: 'tabpanel',
+          'aria-labelledby': 'ar-tab-dashboard',
+          style: { display: tab === 'dashboard' ? 'contents' : 'none' },
+        },
+          h(DashboardView, { tab: tab, setTab: selectTab })),
+        visitedConfig
+          ? h('div', {
+              id: 'ar-tabpanel-config',
+              role: 'tabpanel',
+              'aria-labelledby': 'ar-tab-config',
+              style: { display: tab === 'config' ? 'contents' : 'none' },
+            },
+              h(ConfigView, { tab: tab, setTab: selectTab }))
+          : null);
     }
 
     function StatCard(props) {
@@ -699,18 +1025,27 @@ window.__ModuleLoader__.load({
                   h('p', { className: 'ar-hint' }, t('projects.emptyHint'))))
           : h('div', { className: 'ar-list' }, list.map(function projectRow(projectEntry, index) {
               const project = asObject(projectEntry) || {};
-              const name = asString(project.pathWithNamespace) || ('#' + String(project.id !== undefined ? project.id : index));
+              const name = asString(project.title) || asString(project.pathWithNamespace) || asString(project.path) || ('#' + String(project.id !== undefined ? project.id : index));
               const url = buildProjectUrl(baseUrl, project.pathWithNamespace);
-              const inScope = project.inScope !== false;
+              const eligible = project.eligible !== false;
+              const inScope = project.inScope === true;
               const lastError = project.lastError;
               const scanned = project.lastScannedAt ? t('projects.lastScanned') + ' ' + formatDateTime(project.lastScannedAt) : t('projects.neverScanned');
+              const skipped = !eligible;
+              const taskActive = project.taskStatus === 'active';
               return h('div', { className: 'ar-row', key: asString(project.id) + '-' + name + '-' + index },
                 h('div', { className: 'ar-row-main' },
                   url !== ''
                     ? h('a', { className: 'ar-row-title ar-link', href: url, target: '_blank', rel: 'noopener noreferrer', title: t('link.newTab') }, name)
                     : h('span', { className: 'ar-row-title' }, name),
-                  h('span', { className: 'ar-badge' + (inScope ? ' ar-badge-success' : '') }, inScope ? t('projects.inScope') : t('projects.outScope'))),
+                  skipped
+                    ? h('span', { className: 'ar-badge ar-badge-warn', title: asString(project.skipDetail) }, t('projects.skipped') + (project.skipReason ? ' · ' + asString(project.skipReason) : ''))
+                    : h('span', { className: 'ar-badge' + (inScope ? ' ar-badge-success' : '') }, inScope ? t('projects.inScope') : t('projects.outScope')),
+                  !skipped
+                    ? h('span', { className: 'ar-badge' + (taskActive ? ' ar-badge-success' : '') }, t('projects.task') + ': ' + (project.taskId ? (taskActive ? t('projects.taskActive') : t('projects.taskPaused')) : t('projects.taskMissing')))
+                    : null),
                 h('div', { className: 'ar-row-meta' },
+                  asString(project.path) !== '' ? h('span', { className: 'ar-meta-item' }, t('projects.path') + ' ', h('code', { className: 'ar-code' }, asString(project.path))) : null,
                   h('span', { className: 'ar-meta-item' }, t('projects.defaultBranch') + ' ', h('code', { className: 'ar-code' }, asString(project.defaultBranch) || '—')),
                   h('span', { className: 'ar-meta-item' }, t('projects.branches', { count: asNumber(project.branchCount, 0) })),
                   h('span', { className: 'ar-meta-item' }, t('projects.reviewed', { count: asNumber(project.reviewedCommits, 0) })),
@@ -764,8 +1099,10 @@ window.__ModuleLoader__.load({
             })));
     }
 
-    function DashboardView() {
+    function DashboardView(props) {
       const t = useT();
+      const tab = props && props.tab ? props.tab : 'dashboard';
+      const setTab = props && typeof props.setTab === 'function' ? props.setTab : function noopTab() {};
       const [snapshot, setSnapshot] = React.useState(null);
       const [loading, setLoading] = React.useState(true);
       const [loadError, setLoadError] = React.useState(null);
@@ -797,6 +1134,7 @@ window.__ModuleLoader__.load({
       }, []);
 
       React.useEffect(function pollStatus() {
+        if (tab !== 'dashboard') return undefined;
         let disposed = false;
         let timer = null;
         let controller = null;
@@ -835,7 +1173,7 @@ window.__ModuleLoader__.load({
           if (timer) clearTimeout(timer);
           if (controller) { try { controller.abort(); } catch (_) { /* ignore */ } }
         };
-      }, [pollEpoch]);
+      }, [pollEpoch, tab]);
 
       const currentJob = snapshot && asObject(snapshot.job) ? asObject(snapshot.job) : null;
       const currentStatus = currentJob ? currentJob.status : 'idle';
@@ -932,6 +1270,7 @@ window.__ModuleLoader__.load({
       if (loading && !snapshot) {
         return h('div', { className: 'ar-page' },
           h('div', { className: 'ar-inner' },
+            h(PageTabs, { tab: tab, setTab: setTab, t: t }),
             h('header', { className: 'ar-header' },
               h('h1', { className: 'ar-title' }, t('page.title'))),
             h('div', { className: 'ar-state' },
@@ -942,6 +1281,7 @@ window.__ModuleLoader__.load({
       if (!snapshot) {
         return h('div', { className: 'ar-page' },
           h('div', { className: 'ar-inner' },
+            h(PageTabs, { tab: tab, setTab: setTab, t: t }),
             h('header', { className: 'ar-header' },
               h('h1', { className: 'ar-title' }, t('page.title'))),
             h('div', { className: 'ar-banner ar-banner-error', role: 'alert' },
@@ -1002,10 +1342,13 @@ window.__ModuleLoader__.load({
           : (state.lastBaselineAt ? t('stats.lastRunBaselineOnly') : t('stats.lastRunNever')));
       const lastRunSub = hasStateError ? '' : (state.lastBaselineAt ? t('stats.lastBaseline', { time: formatDateTime(state.lastBaselineAt) }) : '');
 
-      const schedulerEnabled = scheduler.enabled !== false;
+      const schedulerAvailable = scheduler.available !== false;
+      const schedulerEnabled = schedulerAvailable && scheduler.enabled !== false;
       const scheduleTimeZone = asString(scheduler.timeZone);
       let scheduleText = t('meta.scheduleUnavailable');
-      if (!schedulerEnabled) {
+      if (!schedulerAvailable) {
+        scheduleText = t('config.schedulerUnavailable');
+      } else if (!schedulerEnabled) {
         scheduleText = t('meta.scheduleDisabled');
       } else if (scheduler.nextRunAt) {
         const formattedNext = formatDateTime(scheduler.nextRunAt, scheduleTimeZone || undefined);
@@ -1013,6 +1356,7 @@ window.__ModuleLoader__.load({
       }
       const scheduleSubParts = [];
       if (asString(scheduler.cron) !== '') scheduleSubParts.push(t('meta.cron', { cron: asString(scheduler.cron) }));
+      if (asArray(scheduler.tasks).length > 0) scheduleSubParts.push(t('config.schedulerTasks', { count: asArray(scheduler.tasks).length }));
       if (scheduler.lastTriggeredAt) scheduleSubParts.push(t('meta.lastTriggered', { time: formatDateTime(scheduler.lastTriggeredAt, scheduleTimeZone || undefined) }));
       const scheduleSub = scheduleSubParts.join(' · ');
 
@@ -1044,6 +1388,7 @@ window.__ModuleLoader__.load({
 
       return h('div', { className: 'ar-page' },
         h('div', { className: 'ar-inner' },
+          h(PageTabs, { tab: tab, setTab: setTab, t: t }),
           h('header', { className: 'ar-header' },
             h('div', { className: 'ar-title-row' },
               h('h1', { className: 'ar-title' }, t('page.title')),
@@ -1130,10 +1475,541 @@ window.__ModuleLoader__.load({
             h('p', null, t('footer.hint')))));
     }
 
+    function PageTabs(props) {
+      const t = props.t;
+      const tab = props.tab || 'dashboard';
+      const refs = React.useRef({});
+      const items = [
+        { id: 'dashboard', labelKey: 'tab.dashboard' },
+        { id: 'config', labelKey: 'tab.config' },
+      ];
+      const select = function select(item, focus) {
+        if (typeof props.setTab === 'function') props.setTab(item.id);
+        if (focus) {
+          const node = refs.current[item.id];
+          if (node && typeof node.focus === 'function') {
+            try { node.focus(); } catch (_) { /* ignore */ }
+          }
+        }
+      };
+      const onKeyDown = function onKeyDown(event) {
+        const currentIndex = items.findIndex(function findItem(item) { return item.id === tab; });
+        let nextIndex = -1;
+        if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % items.length;
+        else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + items.length) % items.length;
+        else if (event.key === 'Home') nextIndex = 0;
+        else if (event.key === 'End') nextIndex = items.length - 1;
+        if (nextIndex < 0) return;
+        event.preventDefault();
+        select(items[nextIndex], true);
+      };
+      return h('div', { className: 'ar-tabs', role: 'tablist', 'aria-label': t('tabs.label') },
+        items.map(function tabButton(item) {
+          const active = tab === item.id;
+          return h('button', {
+            key: item.id,
+            id: 'ar-tab-' + item.id,
+            ref: function storeTabRef(node) { refs.current[item.id] = node; },
+            type: 'button',
+            role: 'tab',
+            'aria-selected': active ? 'true' : 'false',
+            'aria-controls': 'ar-tabpanel-' + item.id,
+            tabIndex: active ? 0 : -1,
+            className: 'ar-tab' + (active ? ' ar-tab-active' : ''),
+            onClick: function selectTab() {
+              if (!active) select(item, false);
+            },
+            onKeyDown: onKeyDown,
+          }, t(item.labelKey));
+        }));
+    }
+
+    function ConfigField(props) {
+      const t = props.t;
+      const field = props.field;
+      const value = props.value;
+      const disabled = props.disabled === true;
+      const label = t('config.field.' + field.path);
+      const hintKey = 'config.hint.' + field.path;
+      const hint = dictHas(hintKey) ? t(hintKey) : '';
+      const id = 'ar-cfg-' + field.path.replace(/\./g, '-');
+      const hintId = hint !== '' ? id + '-hint' : undefined;
+      const invalidProps = props.invalid === true ? { 'aria-invalid': 'true' } : {};
+      const describedBy = hintId !== undefined ? { 'aria-describedby': hintId } : {};
+      const onChange = function handleChange(next) {
+        if (typeof props.onChange === 'function') props.onChange(field.path, next);
+      };
+      if (field.type === 'checkbox') {
+        return h('div', { className: 'ar-field ar-field-check' },
+          h('label', { className: 'ar-check-row', htmlFor: id },
+            h('input', {
+              id: id,
+              type: 'checkbox',
+              checked: value === true,
+              disabled: disabled,
+              ...describedBy,
+              ...invalidProps,
+              onChange: function onCheck(event) { onChange(event.target.checked); },
+            }),
+            h('span', { className: 'ar-field-label' }, label)),
+          hint !== '' ? h('div', { className: 'ar-field-hint', id: hintId }, hint) : null);
+      }
+      let control;
+      if (field.type === 'select') {
+        const current = asString(value);
+        const options = asArray(field.options);
+        control = h('select', {
+          id: id,
+          className: 'ar-select',
+          value: current,
+          disabled: disabled,
+          ...describedBy,
+          ...invalidProps,
+          onChange: function onSelect(event) { onChange(event.target.value); },
+        }, options.map(function optionRow(option) {
+          const optionValue = asString(option[0]);
+          return h('option', { key: optionValue, value: optionValue }, t(asString(option[1])));
+        }));
+      } else if (field.type === 'number') {
+        const current = typeof value === 'number' || typeof value === 'string' ? value : '';
+        control = h('input', {
+          id: id,
+          className: 'ar-input',
+          type: 'number',
+          step: 'any',
+          value: current,
+          disabled: disabled,
+          ...describedBy,
+          ...invalidProps,
+          onChange: function onNumber(event) {
+            const raw = event.target.value;
+            onChange(raw === '' ? '' : Number(raw));
+          },
+        });
+      } else if (field.type === 'textarea' || field.type === 'list') {
+        const text = field.type === 'list' ? asArray(value).join('\n') : asString(value);
+        control = h('textarea', {
+          id: id,
+          className: 'ar-textarea',
+          rows: field.path === 'review.extraInstructions' ? 4 : 3,
+          value: text,
+          disabled: disabled,
+          ...describedBy,
+          ...invalidProps,
+          onChange: function onText(event) {
+            if (field.type === 'list') onChange(event.target.value.split('\n'));
+            else onChange(event.target.value);
+          },
+        });
+      } else if (field.type === 'password') {
+        control = h('input', {
+          id: id,
+          className: 'ar-input',
+          type: 'password',
+          autoComplete: 'new-password',
+          value: asString(value),
+          disabled: disabled,
+          ...describedBy,
+          ...invalidProps,
+          placeholder: props.tokenConfigured ? t('config.tokenPlaceholderSet') : t('config.tokenPlaceholderEmpty'),
+          onChange: function onPassword(event) { onChange(event.target.value); },
+        });
+      } else {
+        control = h('input', {
+          id: id,
+          className: 'ar-input',
+          type: 'text',
+          value: asString(value),
+          disabled: disabled,
+          ...describedBy,
+          ...invalidProps,
+          onChange: function onText(event) { onChange(event.target.value); },
+        });
+      }
+      const wide = field.type === 'list' || field.type === 'textarea';
+      return h('div', { className: 'ar-field' + (wide ? ' ar-field-wide' : '') },
+        h('label', { className: 'ar-field-label', htmlFor: id }, label),
+        control,
+        field.path === 'gitlab.token' && props.tokenConfigured && asString(value) === ''
+          ? h('label', { className: 'ar-check-row ar-token-clear' },
+              h('input', {
+                type: 'checkbox',
+                checked: props.clearToken === true,
+                disabled: disabled,
+                onChange: function onClear(event) {
+                  if (typeof props.onClearTokenChange === 'function') props.onClearTokenChange(event.target.checked);
+                },
+              }),
+              h('span', null, t('config.tokenClear')))
+          : null,
+        hint !== '' ? h('div', { className: 'ar-field-hint', id: hintId }, hint) : null);
+    }
+
+    function ConfigView(props) {
+      const t = useT();
+      const tab = props && props.tab ? props.tab : 'config';
+      const setTab = props && typeof props.setTab === 'function' ? props.setTab : function noopTab() {};
+      const [data, setData] = React.useState(null);
+      const [draft, setDraft] = React.useState(null);
+      const [loading, setLoading] = React.useState(true);
+      const [loadError, setLoadError] = React.useState(null);
+      const [reloadEpoch, setReloadEpoch] = React.useState(0);
+      const [saving, setSaving] = React.useState(false);
+      const [saveError, setSaveError] = React.useState(null);
+      const [notice, setNotice] = React.useState('');
+      const [clearToken, setClearToken] = React.useState(false);
+      const aliveRef = React.useRef(true);
+      const abortRef = React.useRef(null);
+      const saveErrorRef = React.useRef(null);
+      const serverConfig = data ? (asObject(data.config) || {}) : {};
+      const hasUserChanges = draft !== null && data !== null
+        && (JSON.stringify(draft) !== JSON.stringify(serverConfig) || clearToken === true);
+      const needsCreate = data !== null && data.exists === false;
+      const dirty = hasUserChanges || needsCreate;
+
+      React.useEffect(function trackAlive() {
+        aliveRef.current = true;
+        return function cleanupAlive() {
+          aliveRef.current = false;
+          if (abortRef.current) {
+            try { abortRef.current.abort(); } catch (_) { /* ignore */ }
+            abortRef.current = null;
+          }
+        };
+      }, []);
+
+      React.useEffect(function loadConfig() {
+        let disposed = false;
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        abortRef.current = controller;
+        setLoading(true);
+        setLoadError(null);
+        requestJson(ROUTE + 'config', { signal: controller ? controller.signal : undefined }).then(function done(result) {
+          if (disposed || !aliveRef.current) return;
+          if (result.ok) {
+            const value = asObject(result.value) || {};
+            setData(value);
+            setDraft(cloneJson(asObject(value.config) || {}));
+            setClearToken(false);
+            setLoadError(null);
+          } else if (!(result.error && result.error.code === 'aborted')) {
+            setLoadError(result.error || { code: 'internal', message: 'HTTP ' + String(result.status) });
+          }
+          setLoading(false);
+        });
+        return function stopLoad() {
+          disposed = true;
+          if (controller) {
+            try { controller.abort(); } catch (_) { /* ignore */ }
+          }
+        };
+      }, [reloadEpoch]);
+
+      React.useEffect(function pollScheduler() {
+        if (tab !== 'config') return undefined;
+        let disposed = false;
+        let timer = null;
+        async function tick() {
+          const result = await requestJson(ROUTE + 'status');
+          if (disposed) return;
+          if (result.ok) {
+            const value = asObject(result.value) || {};
+            const sched = asObject(value.scheduler);
+            if (sched) {
+              setData(function mergeScheduler(prev) {
+                if (!prev) return prev;
+                return Object.assign({}, prev, { scheduler: sched });
+              });
+            }
+          }
+          if (!disposed) timer = setTimeout(tick, POLL_IDLE_MS);
+        }
+        tick();
+        return function stopPoll() {
+          disposed = true;
+          if (timer) clearTimeout(timer);
+        };
+      }, [tab]);
+
+      React.useEffect(function guardUnload() {
+        if (!dirty) return undefined;
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
+        const handler = function onBeforeUnload(event) {
+          event.preventDefault();
+          event.returnValue = '';
+          return '';
+        };
+        window.addEventListener('beforeunload', handler);
+        return function removeGuard() {
+          try { window.removeEventListener('beforeunload', handler); } catch (_) { /* ignore */ }
+        };
+      }, [dirty]);
+
+      React.useEffect(function scrollToSaveError() {
+        if (!saveError) return;
+        const node = saveErrorRef.current;
+        if (node && typeof node.scrollIntoView === 'function') {
+          try { node.scrollIntoView({ block: 'nearest' }); } catch (_) { /* ignore */ }
+        }
+      }, [saveError]);
+
+      const tabs = h(PageTabs, { tab: tab, setTab: setTab, t: t });
+
+      const changeField = function changeField(path, value) {
+        setDraft(function update(prev) { return updateConfigPath(prev || {}, path, value); });
+        if (path === 'gitlab.token' && String(value) !== '') setClearToken(false);
+        setSaveError(null);
+        setNotice('');
+      };
+
+      const changeClearToken = function changeClearToken(value) {
+        setClearToken(value === true);
+        setSaveError(null);
+        setNotice('');
+      };
+
+      const onReset = function onReset() {
+        if (saving) return;
+        if (hasUserChanges && typeof window !== 'undefined' && typeof window.confirm === 'function'
+          && !window.confirm(t('config.resetConfirm'))) {
+          return;
+        }
+        setDraft(cloneJson(serverConfig));
+        setClearToken(false);
+        setSaveError(null);
+        setNotice('');
+      };
+
+      const onSave = function onSave() {
+        if (saving || draft === null) return;
+        for (let s = 0; s < CONFIG_SECTIONS.length; s += 1) {
+          const fields = CONFIG_SECTIONS[s].fields;
+          for (let f = 0; f < fields.length; f += 1) {
+            const field = fields[f];
+            if (field.type !== 'number') continue;
+            const value = getConfigPathValue(draft, field.path);
+            if (typeof value !== 'number' || !Number.isFinite(value)) {
+              setSaveError({
+                status: 0,
+                error: { code: 'invalid-config', message: t('config.numberInvalid', { field: t('config.field.' + field.path) }) },
+              });
+              setNotice('');
+              if (typeof document !== 'undefined') {
+                const node = document.getElementById('ar-cfg-' + field.path.replace(/\./g, '-'));
+                if (node && typeof node.focus === 'function') {
+                  try { node.focus(); } catch (_) { /* ignore */ }
+                }
+              }
+              return;
+            }
+          }
+        }
+        setSaving(true);
+        setSaveError(null);
+        setNotice('');
+        if (abortRef.current) {
+          try { abortRef.current.abort(); } catch (_) { /* ignore */ }
+        }
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        abortRef.current = controller;
+        const body = { config: normalizeConfigForSave(draft), clearToken: clearToken === true };
+        requestJson(ROUTE + 'config', {
+          method: 'POST',
+          body: body,
+          signal: controller ? controller.signal : undefined,
+        }).then(function done(result) {
+          if (!aliveRef.current) return;
+          if (result.ok) {
+            const value = asObject(result.value) || {};
+            setData(value);
+            setDraft(cloneJson(asObject(value.config) || {}));
+            setClearToken(false);
+            setSaveError(null);
+            const sched = asObject(value.scheduler) || {};
+            const tz = asString(sched.timeZone);
+            const nextText = sched.nextRunAt
+              ? t('config.nextRun', { time: formatDateTime(sched.nextRunAt, tz || undefined) + (tz ? ' (' + tz + ')' : '') })
+              : '';
+            setNotice(t('config.saved') + (nextText !== '' ? ' ' + nextText : ''));
+          } else {
+            setSaveError({ status: result.status, error: result.error });
+          }
+        }).finally(function finish() {
+          if (aliveRef.current) setSaving(false);
+        });
+      };
+
+      if (loading && !data) {
+        return h('div', { className: 'ar-page' },
+          h('div', { className: 'ar-inner' },
+            tabs,
+            h('header', { className: 'ar-header' },
+              h('h1', { className: 'ar-title' }, t('page.configTitle'))),
+            h('div', { className: 'ar-state', role: 'status' },
+              h('div', { className: 'ar-spinner', 'aria-hidden': 'true' }),
+              h('span', null, t('config.loading')))));
+      }
+
+      if (!data) {
+        return h('div', { className: 'ar-page' },
+          h('div', { className: 'ar-inner' },
+            tabs,
+            h('header', { className: 'ar-header' },
+              h('h1', { className: 'ar-title' }, t('page.configTitle'))),
+            h('div', { className: 'ar-banner ar-banner-error', role: 'alert' },
+              h('div', { className: 'ar-banner-title' }, t('config.loadFailed')),
+              h('p', { className: 'ar-banner-text' }, configErrorText(loadError) || t('error.unknown')),
+              h('div', { className: 'ar-banner-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'ar-btn',
+                  onClick: function retryLoad() { setReloadEpoch(function (n) { return n + 1; }); },
+                }, t('retry'))))));
+      }
+
+      const path = asString(data.path);
+      const exists = data.exists !== false;
+      const tokenConfigured = data.tokenConfigured === true;
+      const scheduler = asObject(data.scheduler) || {};
+      const schedMode = scheduler.available === false
+        ? t('config.schedulerUnavailable')
+        : t('config.schedulerMode.dsh');
+      const scheduleInfoParts = [t('config.schedulerMode', { mode: schedMode })];
+      if (scheduler.available !== false) scheduleInfoParts.push(t('config.schedulerTasks', { count: asArray(scheduler.tasks).length }));
+      if (scheduler.nextRunAt) {
+        const tz = asString(scheduler.timeZone);
+        scheduleInfoParts.push(t('config.nextRun', { time: formatDateTime(scheduler.nextRunAt, tz || undefined) + (tz ? ' (' + tz + ')' : '') }));
+      }
+      const rowOverrides = asObject(scheduler.rowOverrides) || {};
+      const overrideList = [];
+      if (rowOverrides.enabled) overrideList.push(t('config.rowOverride.enabled'));
+      if (rowOverrides.cron) overrideList.push(t('config.rowOverride.cron'));
+      if (rowOverrides.timeZone) overrideList.push(t('config.rowOverride.timeZone'));
+      const listSep = uiLang() === 'zh' ? '、' : ', ';
+      const saveErrorText = saveError ? configErrorText(saveError.error) : '';
+      const saveErrorIsValidation = !!saveError && asObject(saveError.error) !== undefined
+        && asString(asObject(saveError.error).code) === 'invalid-config';
+      const saveButton = function saveButton(extraClass) {
+        return h('button', {
+          type: 'button',
+          className: 'ar-btn ar-btn-primary' + (extraClass ? ' ' + extraClass : ''),
+          onClick: onSave,
+          disabled: saving || !dirty || draft === null,
+          'aria-busy': saving ? 'true' : undefined,
+        }, saving ? t('config.saving') : t('config.save'));
+      };
+      const resetButton = function resetButton() {
+        return h('button', {
+          type: 'button',
+          className: 'ar-btn',
+          onClick: onReset,
+          disabled: saving || !dirty,
+        }, t('config.reset'));
+      };
+
+      return h('div', { className: 'ar-page' },
+        h('div', { className: 'ar-inner' },
+          tabs,
+          h('header', { className: 'ar-header' },
+            h('div', { className: 'ar-title-row' },
+              h('h1', { className: 'ar-title' }, t('page.configTitle')),
+              hasUserChanges
+                ? h('span', { className: 'ar-badge ar-badge-warn' }, t('config.dirty'))
+                : (needsCreate
+                  ? h('span', { className: 'ar-badge ar-badge-warn' }, t('config.missing'))
+                  : h('span', { className: 'ar-badge ar-badge-success' }, t('config.upToDate')))),
+            h('p', { className: 'ar-subtitle' }, t('page.configSubtitle')),
+            h('div', { className: 'ar-header-meta' },
+              h('div', { className: 'ar-meta-row' },
+                h('span', { className: 'ar-meta-label' }, t('meta.config')),
+                h('code', { className: 'ar-code ar-meta-value' }, path || '—'),
+                !exists ? h('span', { className: 'ar-badge ar-badge-warn' }, t('config.missing')) : null))),
+          !exists
+            ? h('div', { className: 'ar-banner ar-banner-warn', role: 'status' },
+                h('p', { className: 'ar-banner-text' }, t('config.missingHint')))
+            : null,
+          loadError
+            ? h('div', { className: 'ar-banner ar-banner-error', role: 'alert' },
+                h('p', { className: 'ar-banner-text' }, t('config.loadFailed') + ': ' + (configErrorText(loadError) || t('error.unknown'))))
+            : null,
+          saveError
+            ? h('div', { ref: saveErrorRef, className: 'ar-banner ar-banner-error', role: 'alert' },
+                h('div', { className: 'ar-banner-title' },
+                  saveErrorIsValidation ? t('config.validationFailed') : t('config.saveFailed')),
+                h('p', { className: 'ar-banner-text' }, saveErrorText || t('error.unknown')))
+            : null,
+          notice !== ''
+            ? h('div', { className: 'ar-banner ar-banner-success', role: 'status' },
+                h('p', { className: 'ar-banner-text' }, notice))
+            : null,
+          h('div', { className: 'ar-actions' }, saveButton(''), resetButton()),
+          CONFIG_SECTIONS.map(function sectionView(section) {
+            const isSchedule = section.id === 'schedule';
+            return h('section', {
+              key: section.id,
+              className: 'ar-section',
+              'aria-label': t(section.titleKey),
+            },
+              h('div', { className: 'ar-section-head' },
+                h('h2', { className: 'ar-section-title' }, t(section.titleKey)),
+                isSchedule ? h('span', { className: 'ar-section-count' }, scheduleInfoParts.join(' · ')) : null),
+              isSchedule && overrideList.length > 0
+                ? h('div', { className: 'ar-banner ar-banner-warn', role: 'status' },
+                    h('p', { className: 'ar-banner-text' }, t('config.rowOverride', { field: overrideList.join(listSep) })))
+                : null,
+              isSchedule && asString(scheduler.lastError) !== ''
+                ? h('div', { className: 'ar-banner ar-banner-warn', role: 'status' },
+                    h('p', { className: 'ar-banner-text' }, t('config.schedulerError', { message: asString(scheduler.lastError) })))
+                : null,
+              h('div', { className: 'ar-form-grid' }, section.fields.map(function fieldView(field) {
+                return h(ConfigField, {
+                  key: field.path,
+                  field: field,
+                  value: getConfigPathValue(draft, field.path),
+                  t: t,
+                  tokenConfigured: tokenConfigured,
+                  clearToken: clearToken,
+                  onClearTokenChange: changeClearToken,
+                  onChange: changeField,
+                  disabled: saving,
+                  invalid: saveErrorText !== '' && saveErrorText.indexOf(field.path) >= 0,
+                });
+              })));
+          }),
+          h('div', { className: 'ar-form-footer' },
+            saveButton(''),
+            resetButton(),
+            h('span', { className: 'ar-hint' }, dirty ? t('config.dirty') : t('config.upToDate'))),
+          h('footer', { className: 'ar-footer' },
+            h('p', null, t('footer.config', { path: path || '—' })),
+            h('p', null, t('footer.hint')))));
+    }
+
     const CSS = [
       ".ar-page{height:100%;box-sizing:border-box;overflow:auto;padding:24px 28px 48px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);font-size:13px;line-height:1.55;}",
       ".ar-inner{display:flex;flex-direction:column;gap:16px;min-width:0;max-width:1080px;margin:0 auto;}",
       ".ar-header{display:flex;flex-direction:column;gap:8px;}",
+      ".ar-tabs{display:flex;align-items:center;gap:4px;border-bottom:.5px solid var(--dsw-alias-border-l3);}",
+      ".ar-tab{position:relative;box-sizing:border-box;height:32px;padding:0 12px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;font-weight:500;cursor:pointer;}",
+      ".ar-tab:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover);}",
+      ".ar-tab:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-brand-primary));outline-offset:-2px;}",
+      ".ar-tab-active{color:var(--dsw-alias-label-primary);border-bottom-color:var(--dsw-alias-brand-primary);}",
+      ".ar-form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px 16px;align-items:start;}",
+      ".ar-field{display:flex;flex-direction:column;gap:4px;min-width:0;}",
+      ".ar-field-wide{grid-column:1/-1;}",
+      ".ar-field-check{justify-content:center;}",
+      ".ar-field-label{font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary);}",
+      ".ar-field-hint{font-size:11px;line-height:1.45;color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere;}",
+      ".ar-input,.ar-select,.ar-textarea{box-sizing:border-box;width:100%;min-width:0;border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;}",
+      ".ar-input,.ar-select{height:32px;padding:0 9px;}",
+      ".ar-textarea{padding:8px 9px;resize:vertical;line-height:1.55;font-family:var(--dsw-font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11.5px;}",
+      ".ar-input:focus-visible,.ar-select:focus-visible,.ar-textarea:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-brand-primary));outline-offset:1px;}",
+      ".ar-input[aria-invalid=\"true\"],.ar-select[aria-invalid=\"true\"],.ar-textarea[aria-invalid=\"true\"]{border-color:var(--dsw-alias-state-error-primary);}",
+      ".ar-input:disabled,.ar-select:disabled,.ar-textarea:disabled{opacity:.6;cursor:default;}",
+      ".ar-check-row{display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--dsw-alias-label-primary);cursor:pointer;}",
+      ".ar-check-row input{width:14px;height:14px;margin:0;accent-color:var(--dsw-alias-brand-primary);}",
+      ".ar-token-clear{margin-top:2px;color:var(--dsw-alias-label-secondary);}",
+      ".ar-form-footer{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding-top:4px;}",
       ".ar-title-row{display:flex;align-items:center;flex-wrap:wrap;gap:10px;}",
       ".ar-title{margin:0;font-size:20px;font-weight:500;line-height:28px;color:var(--dsw-alias-label-primary);}",
       ".ar-version{flex:none;padding:0 7px;border:1px solid var(--dsw-alias-border-l2);border-radius:999px;font-size:11px;line-height:18px;color:var(--dsw-alias-label-tertiary);}",

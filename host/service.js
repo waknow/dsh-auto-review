@@ -1,37 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadConfig, validateConfig, PROJECT_ROOT } from '../src/config.js';
+import { loadConfig, validateConfig, loadEditableConfig, saveEditableConfig, PROJECT_ROOT } from '../src/config.js';
 import { createLogger } from '../src/logger.js';
 import { createGitLabClient } from '../src/gitlab.js';
 import { runMain, runBaseline } from '../src/runner.js';
+import { discoverWorkspaceProjects, eligibleProjects } from '../src/workspace-projects.js';
 import { loadState, summarizeState } from '../src/state.js';
-import { ensureDir, compactTimestamp, randomId, expandHome } from '../src/util.js';
+import { ensureDir, compactTimestamp, randomId } from '../src/util.js';
 
 function normalizeProjectList(value) {
   if (!Array.isArray(value)) return [];
   return value.map((item) => String(item ?? '').trim()).filter(Boolean);
-}
-
-export function buildReviewerEnvForConfig(config, baseEnv = process.env) {
-  const env = { ...baseEnv };
-  const proxy = config?.schedule?.proxy;
-  if (proxy) {
-    if (!env.http_proxy) env.http_proxy = proxy;
-    if (!env.https_proxy) env.https_proxy = proxy;
-    if (!env.HTTP_PROXY) env.HTTP_PROXY = env.http_proxy;
-    if (!env.HTTPS_PROXY) env.HTTPS_PROXY = env.https_proxy;
-  }
-  let host = '';
-  try { host = new URL(config.gitlab.baseUrl).hostname; } catch { /* ignore */ }
-  const noProxy = [env.NO_PROXY || env.no_proxy || '', config?.schedule?.noProxy || '', host]
-    .filter(Boolean).join(',');
-  env.NO_PROXY = noProxy;
-  env.no_proxy = noProxy;
-  if (!env.NODE_EXTRA_CA_CERTS && config?.schedule?.nodeExtraCaCerts) {
-    const caPath = expandHome(config.schedule.nodeExtraCaCerts);
-    if (fs.existsSync(caPath)) env.NODE_EXTRA_CA_CERTS = caPath;
-  }
-  return env;
 }
 
 function toRecentRun(report) {
@@ -63,7 +42,7 @@ function toRecentRun(report) {
     reviews: reviews.slice(0, 20).map((r) => ({
       project: r.project || null, branch: r.branch || null, verdict: r.verdict || null,
       summary: r.summary || '', mrUrl: r.mr?.web_url || null, issueUrl: r.issue?.web_url || null,
-      commitSha: r.commitSha || null,
+      commitSha: r.commitSha || null, reviewSessionId: r.reviewSessionId || null,
     })),
   };
 }
@@ -77,12 +56,13 @@ export class AutoReviewService {
     this.now = typeof now === 'function' ? now : () => new Date();
     const raw = typeof this.rowConfig.configFile === 'string' ? this.rowConfig.configFile.trim() : '';
     this.configFile = raw
-      ? (path.isAbsolute(raw) ? raw : path.resolve(this.packageRoot, expandHome(raw)))
+      ? (path.isAbsolute(raw) ? raw : path.resolve(this.packageRoot, raw))
       : path.join(this.packageRoot, 'config.json');
     this.scheduler = null;
     this.job = this.createIdleJob();
     this.jobLogs = [];
     this.jobPromise = null;
+    this.jobQueue = [];
     this.currentLogFile = null;
     this.packageInfo = this.readPackageInfo();
   }
@@ -90,10 +70,15 @@ export class AutoReviewService {
   readPackageInfo() {
     try {
       const pkg = JSON.parse(fs.readFileSync(path.join(this.packageRoot, 'package.json'), 'utf8'));
-      return { name: pkg.name || '@local/dsh-auto-review', version: pkg.version || '0.2.0' };
+      return { name: pkg.name || '@local/dsh-auto-review', version: pkg.version || '0.3.0' };
     } catch {
-      return { name: '@local/dsh-auto-review', version: '0.2.0' };
+      return { name: '@local/dsh-auto-review', version: '0.3.0' };
     }
+  }
+
+  registry() {
+    if (!this.ctx) return undefined;
+    return typeof this.ctx.get === 'function' ? this.ctx.get('workspaceRegistry') : this.ctx.workspaceRegistry;
   }
 
   createIdleJob() {
@@ -102,6 +87,79 @@ export class AutoReviewService {
 
   setScheduler(scheduler) {
     this.scheduler = scheduler || null;
+  }
+
+  resolveScheduleSettings(config = null) {
+    let source = config;
+    if (!source) {
+      try { source = this.loadAppConfig(); } catch { source = null; }
+    }
+    const row = this.rowConfig.scheduler && typeof this.rowConfig.scheduler === 'object' ? this.rowConfig.scheduler : {};
+    const cfgSch = source?.schedule && typeof source.schedule === 'object' ? source.schedule : {};
+    const rowCron = typeof row.cron === 'string' ? row.cron.trim() : '';
+    const cfgCron = typeof cfgSch.cron === 'string' ? cfgSch.cron.trim() : '';
+    const rowTz = typeof row.timeZone === 'string' ? row.timeZone.trim() : '';
+    const cfgTz = typeof cfgSch.timeZone === 'string' ? cfgSch.timeZone.trim() : '';
+    return {
+      enabled: row.enabled !== false && cfgSch.enabled !== false,
+      cron: rowCron || cfgCron || '30 2 * * *',
+      timeZone: rowTz || cfgTz || 'Asia/Shanghai',
+      rowOverrides: {
+        enabled: row.enabled === false,
+        cron: rowCron !== '',
+        timeZone: rowTz !== '',
+      },
+    };
+  }
+
+  async applySchedulerConfig(config = null) {
+    if (!this.scheduler) return null;
+    try {
+      if (typeof this.scheduler.applyConfig === 'function') return await this.scheduler.applyConfig(config);
+      if (typeof this.scheduler.info === 'function') return this.scheduler.info();
+    } catch (err) {
+      this.logger?.warn?.(`dsh-auto-review: 重配调度失败: ${err?.message || err}`);
+      if (typeof this.scheduler.info === 'function') return this.scheduler.info();
+    }
+    return null;
+  }
+
+  async syncScheduler() {
+    return this.applySchedulerConfig();
+  }
+
+  async getSchedulerInfo() {
+    if (!this.scheduler) {
+      return {
+        mode: 'dsh', source: 'dsh-schedule', available: false, enabled: false,
+        cron: null, timeZone: null, nextRunAt: null, lastTriggeredAt: null, lastError: '调度控制器未初始化',
+        tasks: [],
+      };
+    }
+    try {
+      if (typeof this.scheduler.statusInfo === 'function') return await this.scheduler.statusInfo();
+      if (typeof this.scheduler.info === 'function') return this.scheduler.info();
+    } catch (err) {
+      this.logger?.warn?.(`dsh-auto-review: 读取调度状态失败: ${err?.message || err}`);
+    }
+    return {
+      mode: 'dsh', source: 'dsh-schedule', available: false, enabled: false,
+      cron: null, timeZone: null, nextRunAt: null, lastTriggeredAt: null, lastError: '读取调度状态失败',
+      tasks: [],
+    };
+  }
+
+  async getConfigForUi() {
+    const editable = loadEditableConfig(this.configFile);
+    return { ...editable, scheduler: await this.getSchedulerInfo() };
+  }
+
+  async updateConfig({ config, clearToken = false } = {}) {
+    const saved = saveEditableConfig(this.configFile, config, { clearToken: clearToken === true });
+    let resolved = null;
+    try { resolved = this.loadAppConfig(); } catch { resolved = null; }
+    const scheduler = await this.applySchedulerConfig(resolved || saved.config);
+    return { ...saved, scheduler: scheduler || await this.getSchedulerInfo() };
   }
 
   loadAppConfig() {
@@ -113,6 +171,22 @@ export class AutoReviewService {
     const errors = validateConfig(config);
     if (errors.length) throw new Error(`配置校验失败: ${errors.join('; ')}`);
     return config;
+  }
+
+  async listProjects({ config = null, projectFilters = [] } = {}) {
+    const cfg = config || this.loadAppConfig();
+    return discoverWorkspaceProjects({
+      registry: this.registry(),
+      config: cfg,
+      logger: this.logger,
+      projectFilters,
+    });
+  }
+
+  async listScheduleProjects() {
+    const config = this.loadAppConfig();
+    const projects = await this.listProjects({ config });
+    return eligibleProjects(projects);
   }
 
   getJobSnapshot() {
@@ -180,10 +254,38 @@ export class AutoReviewService {
   }
 
   async runJob(kind, options = {}) {
+    if (options?.queue === true) return this.enqueueJob(kind, options);
     const normalized = this.normalizeKind(kind, options) || kind;
     const started = this.startJob(kind, options);
     if (!started.ok) return { ok: false, kind: normalized, error: started.error };
     return this.jobPromise;
+  }
+
+  enqueueJob(kind, options = {}) {
+    const normalized = this.normalizeKind(kind, options) || kind;
+    if (!this.normalizeKind(kind, options)) {
+      return Promise.resolve({ ok: false, kind: normalized, error: { code: 'bad-request', message: `unknown job kind: ${kind}` } });
+    }
+    return new Promise((resolve) => {
+      this.jobQueue.push({ kind, options: { ...options, queue: false }, resolve });
+      this.drainJobQueue();
+    });
+  }
+
+  drainJobQueue() {
+    if (this.jobPromise || this.jobQueue.length === 0) return;
+    const next = this.jobQueue.shift();
+    const started = this.startJob(next.kind, next.options);
+    if (!started.ok) {
+      next.resolve({ ok: false, kind: this.normalizeKind(next.kind, next.options) || next.kind, error: started.error });
+      this.drainJobQueue();
+      return;
+    }
+    const active = this.jobPromise;
+    Promise.resolve(active).then(
+      (result) => { next.resolve(result); this.drainJobQueue(); },
+      (err) => { next.resolve({ ok: false, kind: next.kind, error: { code: 'job-failed', message: err?.message || String(err) } }); this.drainJobQueue(); },
+    );
   }
 
   async runScheduled() {
@@ -192,6 +294,25 @@ export class AutoReviewService {
       return { ok: false, skipped: true, kind: 'run', error: { code: 'busy', message: 'An auto-review job is already running' } };
     }
     return this.runJob('run', { trigger: 'schedule' });
+  }
+
+  async createGitLabContextForJob(config, kind, jobLogger) {
+    const required = kind === 'run';
+    try {
+      const client = createGitLabClient({ config, logger: jobLogger });
+      try {
+        const user = await client.getCurrentUser();
+        return { client, user };
+      } catch (err) {
+        if (required) throw err;
+        jobLogger.warn(`GitLab API 不可用，${kind} 仍将使用本地工作区仓库执行: ${err?.message || err}`);
+        return { client: null, user: null };
+      }
+    } catch (err) {
+      if (required) throw err;
+      jobLogger.warn(`未配置 GitLab token，${kind} 仍将使用本地工作区仓库执行: ${err?.message || err}`);
+      return { client: null, user: null };
+    }
   }
 
   async executeJob(kind, options) {
@@ -221,18 +342,22 @@ export class AutoReviewService {
       const jobLogger = this.createJobLogger(baseLogger, verbose);
       const projectFilters = normalizeProjectList(options.projects);
       jobLogger.info(`auto-review 插件任务开始: ${kind}${projectFilters.length ? `（项目: ${projectFilters.join(', ')}）` : ''}${options.trigger ? ` [${options.trigger}]` : ''}`);
-      const env = buildReviewerEnvForConfig(config);
-      const client = createGitLabClient({ config, logger: jobLogger });
-      const user = await client.getCurrentUser();
-      if (!user || !user.id) throw new Error('无法获取 GitLab 当前用户信息');
-      jobLogger.info(`GitLab 用户: ${user.username} (id=${user.id}, ${user.name || ''})`);
+      const { client, user } = await this.createGitLabContextForJob(config, kind, jobLogger);
+      if (user && user.id) jobLogger.info(`GitLab 用户: ${user.username} (id=${user.id}, ${user.name || ''})`);
       let result;
       if (kind === 'baseline') {
-        const summary = await runBaseline({ config, client, user, logger: jobLogger, projectFilters });
+        const summary = await runBaseline({
+          config, ctx: this.ctx, client, user,
+          logger: jobLogger, projectFilters,
+        });
         result = this.buildBaselineResult(summary, logFile);
       } else {
         const dryRun = kind === 'preview';
-        const summary = await runMain({ config, options: { dryRun, projects: projectFilters, verbose, env }, logger: jobLogger });
+        const summary = await runMain({
+          config, ctx: this.ctx, client, user,
+          logger: jobLogger,
+          options: { dryRun, projects: projectFilters, verbose },
+        });
         result = this.buildRunResult(summary, logFile, dryRun);
       }
       this.job.result = result;
@@ -247,7 +372,7 @@ export class AutoReviewService {
 
   buildRunResult(summary, logFile, dryRun) {
     const projects = Array.isArray(summary?.projects) ? summary.projects : [];
-    const okProjects = projects.filter((p) => p.status === 'ok' || p.status === 'dry-run').length;
+    const okProjects = projects.filter((p) => ['ok', 'dry-run', 'skipped'].includes(p.status)).length;
     const partialProjects = projects.filter((p) => p.status === 'partial').length;
     const failedProjects = projects.filter((p) => p.status === 'failed').length;
     const mrs = (Array.isArray(summary?.mrs) ? summary.mrs : []).map((m) => ({
@@ -262,12 +387,15 @@ export class AutoReviewService {
       web_url: i.web_url || null, iid: i.iid ?? null,
     }));
     const errors = (Array.isArray(summary?.errors) ? summary.errors : []).map((e) => ({
-      project: e.project || null, branch: e.branch || null, stage: e.stage || 'unknown',
-      error: e.error || String(e),
+      project: e.project || null, workspaceId: e.workspaceId || null, branch: e.branch || null,
+      stage: e.stage || 'unknown', error: e.error || String(e),
     }));
     const pendingMrs = projects.reduce((n, p) => n + (Number(p.pendingMrs) || 0), 0);
     const planned = dryRun ? projects.map((p) => ({
       project: p.id,
+      workspaceId: p.workspaceId || p.id,
+      title: p.title || null,
+      path: p.path || null,
       pathWithNamespace: p.pathWithNamespace || null,
       branches: (Array.isArray(p.plannedBranches) ? p.plannedBranches : []).map((b) => ({
         branch: b.branch || null, headSha: b.headSha || null, baseSha: b.baseSha || null,
@@ -289,6 +417,13 @@ export class AutoReviewService {
       issueCount: issues.length,
       pendingMrs,
       mrs, issues, errors,
+      reviews: Array.isArray(summary?.reviews) ? summary.reviews.map((r) => ({
+        project: r.project || null, workspaceId: r.workspaceId || null,
+        branch: r.branch || null, verdict: r.verdict || null, summary: r.summary || '',
+        reviewSessionId: r.reviewSessionId || null,
+        mrUrl: r.mr?.web_url || null, issueUrl: r.issue?.web_url || null,
+        commitSha: r.commitSha || null,
+      })) : [],
       baseline: baselineOnly ? { projects: projects.length, branches: projects.reduce((n, p) => n + (Number(p.branches) || 0), 0), errors: [] } : null,
       planned,
       logFile,
@@ -300,7 +435,7 @@ export class AutoReviewService {
   buildBaselineResult(summary, logFile) {
     const projects = Array.isArray(summary?.projects) ? summary.projects : [];
     const errors = (Array.isArray(summary?.errors) ? summary.errors : []).map((e) => ({
-      project: e.project || null, branch: null, stage: 'baseline', error: e.error || String(e),
+      project: e.project || null, workspaceId: e.workspaceId || null, branch: null, stage: 'baseline', error: e.error || String(e),
     }));
     const okProjects = projects.filter((p) => p.status === 'ok').length;
     const failedProjects = projects.filter((p) => p.status === 'failed').length;
@@ -335,6 +470,7 @@ export class AutoReviewService {
   }
 
   async status() {
+    const schedulerInfo = await this.getSchedulerInfo();
     const snapshot = {
       plugin: { name: this.packageInfo.name, version: this.packageInfo.version },
       config: null,
@@ -343,7 +479,7 @@ export class AutoReviewService {
       stateError: null,
       projects: [],
       pendingMrs: [],
-      scheduler: this.scheduler ? this.scheduler.info() : { enabled: false, cron: null, timeZone: null, nextRunAt: null, lastTriggeredAt: null, lastError: null },
+      scheduler: schedulerInfo,
       job: this.getJobSnapshot(),
       recent: [],
       recentLimit: 5,
@@ -359,13 +495,22 @@ export class AutoReviewService {
     snapshot.config = {
       configPath: meta.configPath,
       configExists: meta.configExists,
+      workspace: {
+        includeProjects: config.workspace.includeProjects,
+        excludeProjects: config.workspace.excludeProjects,
+        requireGitLabRemote: config.workspace.requireGitLabRemote !== false,
+        includeArchived: config.workspace.includeArchived === true,
+        remote: config.workspace.remote,
+      },
       gitlab: {
         baseUrl: config.gitlab.baseUrl, username: config.gitlab.username,
-        authorScope: config.gitlab.authorScope, projectLookbackDays: config.gitlab.projectLookbackDays,
+        authorScope: config.gitlab.authorScope,
       },
       review: {
-        backend: config.review.reviewer.backend, timeoutMs: config.review.reviewer.timeoutMs,
-        maxCommitsPerReview: config.review.maxCommitsPerReview, maxDiffBytes: config.review.maxDiffBytes,
+        timeoutMs: config.review.timeoutMs,
+        maxCommitsPerReview: config.review.maxCommitsPerReview,
+        maxDiffBytes: config.review.maxDiffBytes,
+        agentPreset: config.review.agentPreset || '',
       },
       output: {
         targetBranch: config.output.targetBranch,
@@ -380,28 +525,61 @@ export class AutoReviewService {
     snapshot.stateFile = meta.stateFile;
     snapshot.logDir = config.runtime.logDir;
     snapshot.runsDir = meta.runsDir;
+    let state = null;
     try {
-      const state = loadState(meta.stateFile);
+      state = loadState(meta.stateFile);
       snapshot.state = summarizeState(state);
-      snapshot.projects = Object.values(state.projects || {}).map((p) => ({
-        id: p.id,
-        pathWithNamespace: p.pathWithNamespace || null,
-        defaultBranch: p.defaultBranch || null,
-        branchCount: Object.keys(p.seenRefs || {}).length,
-        reviewedCommits: (p.reviewedCommits || []).length,
-        inScope: !!p.inScope,
-        lastScannedAt: p.lastScannedAt || null,
-        lastReviewedAt: p.lastReviewedAt || null,
-        lastError: p.lastError || null,
-      })).sort((a, b) => (Number(b.inScope) - Number(a.inScope)) || String(a.pathWithNamespace || '').localeCompare(String(b.pathWithNamespace || '')));
       snapshot.pendingMrs = Object.values(state.pendingMrs || {}).map((p) => ({
-        projectId: p.projectId, pathWithNamespace: p.pathWithNamespace || null,
-        sourceBranch: p.sourceBranch || null, targetBranch: p.targetBranch || null,
+        workspaceId: p.workspaceId || null,
+        projectId: p.projectId ?? null,
+        pathWithNamespace: p.pathWithNamespace || null,
+        sourceBranch: p.sourceBranch || null,
+        targetBranch: p.targetBranch || null,
         createdAt: p.createdAt || null,
       }));
       snapshot.recent = this.readRecentRuns(meta.runsDir, 5);
     } catch (err) {
       snapshot.stateError = err?.message || String(err);
+    }
+    let discovered = [];
+    try {
+      discovered = await this.listProjects({ config });
+    } catch (err) {
+      snapshot.configError = snapshot.configError || `读取工作区项目失败: ${err?.message || err}`;
+    }
+    const tasks = Array.isArray(schedulerInfo.tasks) ? schedulerInfo.tasks : [];
+    snapshot.projects = discovered.map((p) => {
+      const st = state?.projects?.[p.workspaceId] || null;
+      const task = tasks.find((t) => t.workspaceId === p.workspaceId) || null;
+      return {
+        workspaceId: p.workspaceId,
+        id: p.workspaceId,
+        title: p.title,
+        path: p.path,
+        pathWithNamespace: st?.pathWithNamespace || p.pathWithNamespace || null,
+        remoteUrl: p.remoteUrl || null,
+        eligible: p.eligible !== false,
+        skipReason: p.skipReason || null,
+        skipDetail: p.skipDetail || null,
+        duplicateOf: p.duplicateOf || null,
+        defaultBranch: st?.defaultBranch || p.defaultBranch || null,
+        branchCount: Object.keys(st?.seenRefs || {}).length,
+        reviewedCommits: (st?.reviewedCommits || []).length,
+        inScope: st?.inScope === true && p.eligible !== false,
+        lastScannedAt: st?.lastScannedAt || null,
+        lastReviewedAt: st?.lastReviewedAt || null,
+        lastError: st?.lastError || null,
+        taskId: task?.taskId || null,
+        taskStatus: task?.status || null,
+        taskNextRunAt: task?.scheduledAt || null,
+      };
+    }).sort((a, b) => (Number(b.inScope) - Number(a.inScope)) || String(a.title || '').localeCompare(String(b.title || '')));
+    if (state) {
+      snapshot.state = {
+        ...snapshot.state,
+        totalProjects: snapshot.projects.length,
+        inScopeProjects: snapshot.projects.filter((p) => p.inScope).length,
+      };
     }
     return snapshot;
   }

@@ -54,7 +54,7 @@ function parseField(field, min, max, name) {
   return out;
 }
 
-export function parseCronExpression(expression) {
+export function normalizeCronExpression(expression) {
   let text = String(expression ?? '').trim();
   if (!text) throw new Error('cron 表达式不能为空');
   if (text.startsWith('@')) {
@@ -62,6 +62,11 @@ export function parseCronExpression(expression) {
     if (!alias) throw new Error(`不支持的 cron 简写: ${text}`);
     text = alias;
   }
+  return text;
+}
+
+export function parseCronExpression(expression) {
+  const text = normalizeCronExpression(expression);
   const fields = text.split(/\s+/);
   if (fields.length !== 5) throw new Error(`cron 表达式需要 5 个字段（分 时 日 月 周），当前: ${expression}`);
   const minuteSet = parseField(fields[0], 0, 59, 'minute');

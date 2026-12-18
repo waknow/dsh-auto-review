@@ -2,57 +2,80 @@
 
 > 面向维护者：模块边界、配置、状态、算法与接口。用户使用说明见 README.md。
 
-## 1. 目标
+## 1. 目标与架构调整
 
-- 监控 `https://gitlab.next-stage.com.cn` 上本人在最近 `gitlab.projectLookbackDays` 天内贡献过（push 或 MR 事件）的项目。
-- `baseline`：通过 GitLab API 记录所有分支 tips，不 clone、不审查历史。
-- `run`：fetch bare 镜像 → 对比分支 tip 与 `seenRefs` → 取出新提交（排除 merge、bot、trailer、`auto-review/*` 分支；`authorScope=self` 时仅本人）→ 临时 worktree → 调用审查器（DSH headless）审查并允许直接修复 → 有改动则 bot 提交、推送 `auto-review/<branch>-<yyyymmdd-HHmmss>-<rand>` 并创建指派/评审给本人的 MR（target 默认被审查分支）；有 findings 无改动则创建 issue；失败分支不推进 `seenRefs` 以便重试；MR 创建失败写 `pendingMrs` 下次重试。
+- **项目来源**：DSH 工作区项目（`ctx.workspaceRegistry.list()`），不再从 GitLab events 扫描；工作区中的项目即需要维护的项目。
+- **执行位置**：所有审查在当前 DSH 实例内完成（`ctx.agents` / `ctx.agentPresets` / `ctx.sessionController`），不再 spawn `dsh --profile headless` 子进程，也不再提供独立 CLI/cron。
+- **会话归属**：每个分支的审查会话是普通 DSH Session，`cwd` = 项目目录，并通过 `workspace.attachSession` 加入对应工作区项目，直接显示在项目下。
+- **独立 worktree**：审查在临时 Git worktree 中进行；优先复用 `@deepseek-ai/dsh-experimental-worktree` 的 `ctx.worktrees.create/exit`，完成后由插件显式 `git worktree remove --force`、`git worktree prune` 并删除本地临时分支。未复用其归档清理（不满足立即删除且会保留分支）。
+- **自动化上层维护**：复用 DSH 自动化任务（`ctx.schedule`）。本插件为每个可维护工作区项目维护一条受管 Schedule 任务（`new` 会话目标、`create.cwd`=项目目录）；创建/投递/执行/补跑由 Schedule 插件负责，本插件只维护任务配置、提示词、映射文件与状态聚合。移除插件内置调度器与 builtin 回退。
+- **输出不变**：仍需 GitLab token 与 SSH/remote 推送能力；有源码改动则 bot 提交、推送 `auto-review/*` 分支并创建指派/评审给本人的 MR；有 findings 无改动按配置创建 Issue；MR 创建失败进入 `pendingMrs` 下次重试。
 
 ## 2. 目录结构
 
 ```
-bin/auto-review.js        CLI 入口
-src/cli.js                参数解析与命令分发
-src/config.js             默认配置、加载、路径解析、校验
-src/gitlab.js             GitLab HTTP 客户端（显式 Agent 直连）与 token/glab 解析
-src/discovery.js          events 发现项目、过滤、权限检查
-src/state.js              state.json 读写与结构工具
-src/git.js                bare 镜像、refs、log、worktree、status、commit、push
-src/scanner.js            依据 seenRefs/reviewedCommits 规划待审提交
-src/reviewer.js           提示词、DSH/custom 后端、报告解析
-src/mr.js                 MR / Issue / 提交信息（含 sourceBranch 命名）
-src/runner.js             基线、主流程、pending MR 重试、运行报告与清理
-src/cron.js               crontab 安装/卸载与 run-nightly.sh 生成
-src/logger.js             控制台 + 文件日志
-src/util.js               路径、JSON、命令执行等工具
-test/                     reviewer.test.js、e2e.test.js、helpers、fixtures
-config.example.json       配置样例；config.json 为本机实际配置（gitignore）
+index.js                      DSH 插件 Host 入口
+client.js                     浏览器端仪表盘/配置页
+host/service.js               任务编排、状态快照、配置读写、工作区项目列表
+host/schedule-controller.js   按工作区项目同步 DSH Schedule 受管任务
+host/tool.js                  auto_review 工具（status/preview/run/baseline/sync）
+host/routes.js                /auto-review/* HTTP 接口
+host/http.js                  HTTP 辅助
+src/config.js                 默认配置、加载、校验、可编辑配置 schema
+src/workspace-projects.js     工作区项目发现、过滤、去重、GitLab 元数据合并
+src/git.js                    本地仓库 fetch、远端分支、worktree、提交、推送
+src/scanner.js                新提交规划
+src/reviewer.js               审查提示词与报告解析
+src/review-session.js         进程内审查会话、worktree 生命周期、turn 等待/超时
+src/runner.js                 基线、主流程、pending MR 重试、运行报告
+src/mr.js                     MR / Issue / 提交信息
+src/state.js                  state.json 读写
+src/gitlab.js                 GitLab HTTP 客户端与 token 解析
+src/logger.js / src/util.js / src/schedule.js
+test/                         单测与插件集成测试
 ```
 
 ## 3. 配置（默认值见 `src/config.js` 与 `config.example.json`）
 
-- `gitlab`: `baseUrl`（`https://gitlab.next-stage.com.cn`）、`username`（`zhumq`）、`token`（空）、`tokenEnv`（`GITLAB_TOKEN`）、`useGlabConfig`（true）、`projectLookbackDays`（30）、`authorScope`（`all`|`self`，默认 `all`）、`authorEmails`/`authorNames`（补充本人身份）、`includeProjects`/`excludeProjects`（id 或 path，支持 `*` glob；`includeProjects` 非空时不再查 events、直接处理这些项目，忽略 exclude/archived/access 过滤）、`includeArchived`（false）、`maxProjects`（50）、`minAccessLevel`（30）、`eventsMaxPages`（30）、`apiTimeoutMs`（30000，可选）。
-- `review`: `initialLookbackDays`（0）、`timeWindowSlackHours`（12）、`maxCommitsPerReview`（20）、`maxDiffBytes`（120000）、`extraInstructions`（空）、`reviewer`（见下）。
-- `review.reviewer`: `backend`（`dsh`|`custom`）、`command`（`dsh`）、`args`（[]）、`profile`（`headless`）、`permissionMode`（`workspace-write`）、`approvalPolicy`（`never`）、`apiKeyEnv`（`OPENCODE_GO_API_KEY`）、`credentialsFile`（`~/.dsh/.credentials.yaml`）、`timeoutMs`（900000）、`reportDir`（`.auto-review`）、`reportFile`（`report.json`）、`extraArgs`（[]）。runner 还会合并传入 `extraInstructions`、`maxDiffBytes`、`bot` 给审查器使用。
-- `output`: `branchPrefix`（`auto-review/`）、`skipBranches`（`["auto-review/*"]`）、`targetBranch`（`source`|`default`）、`assignToSelf`（true）、`requestSelfReview`（true）、`labels`（[]）、`createIssueWhenNoFix`（true）、`issueLabels`（[]）。
-- `bot`: `name`（`auto-review`）、`email`（`auto-review-bot@next-stage.com.cn`）。
-- `runtime`: `stateDir`（`~/.local/state/auto-review`）、`cacheDir`（`~/.cache/auto-review`）、`logDir`（`<stateDir>/logs`）、`maxParallel`（1，当前串行实现）、`cloneFilter`（`blob:none`）、`gitTimeoutMs`（300000）、`keepWorktrees`（false）、`runLogKeep`（60）。
-- `schedule`: `cron`（`30 2 * * *`）、`timeZone`（`Asia/Shanghai`）、`proxy`（`http://127.0.0.1:7890`）、`noProxy`（含 GitLab 与内网）、`nodeExtraCaCerts`（空；install-cron 时若为空则沿用环境 `NODE_EXTRA_CA_CERTS`）。
-- 路径支持 `~`；相对路径相对 config 文件目录。
+- `workspace`: `includeProjects`/`excludeProjects`（工作区项目 id/标题/路径/basename，支持 `*` glob）、`requireGitLabRemote`（默认 true）、`includeArchived`（false）、`remote`（`origin`）。
+- `gitlab`: `baseUrl`、`username`、`token`、`tokenEnv`、`useGlabConfig`、`authorScope`（all|self）、`authorEmails`、`authorNames`、`apiTimeoutMs`。
+- `review`: `agentPreset`（空=DSH 默认）、`timeoutMs`（900000）、`reportDir`（`.auto-review`）、`reportFile`（`report.json`）、`initialLookbackDays`（0）、`timeWindowSlackHours`（12）、`maxCommitsPerReview`（20）、`maxDiffBytes`（120000）、`extraInstructions`。
+- `output`: `branchPrefix`、`skipBranches`、`targetBranch`（source|default）、`assignToSelf`、`requestSelfReview`、`labels`、`createIssueWhenNoFix`、`issueLabels`。
+- `bot`: `name` / `email`。
+- `runtime`: `stateDir`、`cacheDir`、`logDir`、`maxParallel`、`gitTimeoutMs`、`runLogKeep`。
+- `schedule`: `enabled`、`cron`、`timeZone`。
+- 路径支持 `~`；相对路径相对 config 文件目录。插件行 `scheduler.{enabled,cron,timeZone}` 非空/为 false 时覆盖 `config.json` 的 `schedule.*`。
 
-## 4. 状态（`state.json`）
+## 4. 工作区项目发现（`src/workspace-projects.js`）
+
+- 读取 `workspaceRegistry.list()`（测试可注入 `workspaces` 数组）。
+- 过滤：显式 `projects` 参数（来自工具/接口）优先作为 include 并绕过配置 exclude；否则使用 `workspace.includeProjects`，再应用 `workspace.excludeProjects`。匹配 id/标题/路径/path_with_namespace/remoteUrl/basename 及 `*` glob。
+- 每个项目执行 `git rev-parse --show-toplevel` 与 `git remote get-url <remote>`：
+  - 非目录 → `missing-path`；非 git → `not-git`；无 remote → `no-remote`。
+  - 解析 remote（scp/ssh/https，本地路径返回 null）。`requireGitLabRemote=true` 时要求 remote 主机等于 `gitlab.baseUrl` 主机，否则 `remote-not-gitlab`。
+  - `pathWithNamespace` 优先取 remote 路径，否则取项目标题。
+  - 同一 remote 仓库（同一 GitLab host+path 或同一 remote URL）只保留第一个工作区项目，其余 `duplicate` 并指向 `duplicateOf`。
+- 所有项目返回 `eligible`、`skipReason`、`skipDetail`；仅 `eligible` 项目参与 baseline/run/schedule。
+- 运行时通过 `GitLabClient.getProject(pathWithNamespace)` 合并 `gitlabProjectId`、`defaultBranch`、`webUrl`、`sshUrl` 等元数据（缓存于本次运行）。
+
+## 5. 状态（`state.json`，version 2）
+
+以工作区项目 id（`workspaceId`）为键：
 
 ```json
 {
-  "version": 1,
-  "lastRunAt": "上次 run 结束时间（baseline 也会设置）",
-  "lastBaselineAt": "上次基线时间",
+  "version": 2,
+  "lastRunAt": "ISO|null",
+  "lastBaselineAt": "ISO|null",
   "projects": {
-    "145": {
-      "id": 145,
+    "ws-1": {
+      "workspaceId": "ws-1",
+      "title": "pegasus",
+      "path": "/home/.../pegasus",
       "pathWithNamespace": "rdc/pegasus",
+      "gitlabProjectId": 145,
       "defaultBranch": "master",
-      "seenRefs": { "master": "sha", "v2": "sha" },
+      "seenRefs": { "master": "sha" },
       "reviewedCommits": ["sha"],
       "lastScannedAt": "ISO",
       "lastReviewedAt": "ISO",
@@ -61,88 +84,55 @@ config.example.json       配置样例；config.json 为本机实际配置（git
     }
   },
   "pendingMrs": {
-    "145": { "projectId": 145, "pathWithNamespace": "rdc/pegasus", "sourceBranch": "auto-review/...", "targetBranch": "master", "title": "...", "description": "...", "createdAt": "ISO", "payload": { "source_branch": "..." } }
+    "ws-1": { "workspaceId": "ws-1", "gitlabProjectId": 145, "sourceBranch": "auto-review/...", "targetBranch": "master", "projectTitle": "...", "title": "...", "payload": {} }
   },
   "lastRunSummary": { "runId": "...", "projects": 1, "reviewedBranches": 1, "mrs": 1, "issues": 0, "pendingMrs": 0, "errors": 0 }
 }
 ```
 
-- `seenRefs` 为上次成功扫描分支 tip；失败分支保持旧值（新失败分支不写入）；已删除分支移除。
-- `reviewedCommits` 为已送入审查器并完成处理的提交 sha，上限 3000；跳过（merge/bot/trailer/self 过滤）的提交不写入。
-- `inScope` 表示上次 `run` 是否纳入监控；用于判断重新纳入时改用时间窗口而非旧 `seenRefs` 大范围回溯。全量 run 开始时所有项目先置 false，处理到的项目（含失败）置 true。
-- `pendingMrs` 在推送成功但 MR 创建失败时写入；下次 run 开头重试（先查 open MR 再创建），成功后清 pending 和对应 `lastError`。
+- `seenRefs` 为上次成功扫描的分支 tip；失败分支保持旧值，已删除分支移除。
+- `reviewedCommits` 为已送入审查并完成处理的提交 sha，上限 3000。
+- `inScope` 表示上次 run 是否纳入监控；全量 run 开始时旧项目置 false，处理到的项目置 true。
+- `pendingMrs` 在推送成功但 MR 创建失败时写入；下次 run 开头重试（先查 open MR 再创建）。
 
-## 5. CLI
+## 6. 增量规划（`src/scanner.js`）
 
-`node bin/auto-review.js <command> [options]`
+- 对工作区位仓库执行 `git fetch --prune --no-tags --no-recurse-submodules <remote>`，分支取 `refs/remotes/<remote>/*`（排除 `HEAD`），排除 `output.skipBranches`，默认分支优先、其余按 committerdate 倒序。
+- `git log --no-merges --max-count=500 ...`；过滤 `reviewedCommits`、本次已规划提交、bot 提交（name/email 或 `Auto-Review-Commit:` trailer）；`authorScope=self` 时仅本人。
+- 已纳入项目：`seenRefs` 相同跳过；祖先前进审查 `old..head`；force-push 用 `head --not old` + `lastScannedAt-slack`；新分支用 `head --not <seen tips>` 或时间窗。
+- 新项目/重新纳入：时间窗 `lastRunAt - slack` 或 `initialLookbackDays`；无 `lastRunAt` 且 `initialLookbackDays=0` 只建基线。
+- 每分支取最新 `maxCommitsPerReview` 个提交；baseSha 缺失取最早提交的父提交。
 
-- `run [--config] [--dry-run] [--project <id|path>]... [--verbose]`：主流程。`--dry-run` 只 fetch、扫描并打印计划（含项目路径、分支、8 位 shortSha、subject），不调用审查器、不推送、不建 MR、不改 state。
-- `baseline [--config] [--project]...`：发现项目并用 API 记录分支 tips；首次运行无 `lastRunAt` 且 `initialLookbackDays=0` 时也会自动走基线。
-- `status [--config] [--json]`：状态、项目、最近运行、cron 安装情况。
-- `doctor [--config]`：检查配置、node、git、token、API `/user`、SSH 免密、DSH、模型凭据、代理可达性、数据目录、state、cron 任务与守护进程。
-- `install-cron [--config] [--schedule]`：生成 `~/.local/state/auto-review/run-nightly.sh` 并写入/替换 crontab 托管块（`# >>> auto-review >>>`）。
-- `uninstall-cron [--config]`：移除托管块与运行脚本。
+## 7. 进程内审查（`src/review-session.js` / `src/runner.js`）
 
-退出码：配置/参数错误 2；`run` 全部被处理项目失败（或单项目失败）为 1，否则 0；MR 创建失败记为 pending，不使退出码失败；`doctor` 有失败项为 1。
-
-## 6. 项目发现
-
-- `GET /user` 取当前用户。
-- 默认（无 `--project` 且 `includeProjects` 为空）：`GET /users/:id/events?after=<now-lookback>&per_page=100&page=N&sort=desc`，保留 `action_name` 以 `pushed` 开头的事件，以及 `target_type=MergeRequest` 且动作为 `opened/accepted/reopened/created` 的事件，收集 `project_id`（按最近事件时间倒序），逐个 `GET /projects/:id`。
-- `--project` / `includeProjects`：直接 `GET /projects/:id`（数字 id 或 URL 编码 path），跳过 events 与排除/归档/权限过滤（仍需 `ssh_url_to_repo`）。
-- 过滤：归档（除 `includeArchived`）、`excludeProjects`、`accessLevel < minAccessLevel`（`permissions.project_access` 与 `group_access` 取最大；无 permissions 字段时不拦）、缺少 clone URL；按 `last_activity_at` 倒序截断 `maxProjects`。
-
-## 7. 增量规划（`src/scanner.js`）
-
-- 分支取自 bare 镜像 `refs/heads`，排除 `output.skipBranches`，默认分支优先、其余按 committerdate 倒序。
-- `git log --no-merges --max-count=500 --format=... [--since-as-filter=...] <head> [--not <shas>...]`。
-- 提交过滤：去掉 `reviewedCommits`、本次运行已规划提交（跨分支去重）、bot 作者（name/email 匹配或 body/subject 含 `Auto-Review-Commit:`）；`authorScope=self` 时再按 user.email/commit_email/authorEmails 或 user.name/authorNames 过滤。
-- 已纳入项目（`wasActive=true`）：
-  - 已有 `seenRefs[branch]` 且不变 → 跳过；
-  - `old` 是 `head` 祖先 → 审查 `old..head`（mode=range，baseSha=old）；
-  - 非祖先（force-push/rebase）→ 审查 `head --not old` 且 `--since-as-filter=(lastScannedAt - slack)`（mode=rewritten）；
-  - 新分支 → 审查 `head --not <所有 seenRefs tips>`（没有 seen tips 时用 lastScannedAt 时间窗）；
-- 新项目/重新纳入项目（`wasActive=false`）：时间窗口 `since = (lastRunAt 或 now - initialLookbackDays) - slack`（mode=time-window）；无 `lastRunAt` 且 `initialLookbackDays=0` → 仅基线。
-- 每个待审分支取最新 `maxCommitsPerReview` 个提交，其余截断（不补审，seenRefs 仍推进）；baseSha 缺失时取被选中最早提交的父提交。
-
-## 8. 审查与输出（`src/reviewer.js`、`src/runner.js`、`src/mr.js`）
-
-- worktree：`git --git-dir=<mirror> worktree add --detach <cacheDir>/worktrees/... <headSha>`（partial clone 按需拉取文件）。
-- diff：对每个待审提交执行 `git show --format=fuller --stat --patch`，拼接后按 `maxDiffBytes` 截断并提示可用 `git show <sha>` 查看完整内容。
-- 提示词：包含项目路径（兼容 `pathWithNamespace`/`path_with_namespace`）、分支、base/head、提交列表、diff、worktree、报告路径、审查规则与报告 schema、`extraInstructions`；要求只修真实缺陷、最小改动、禁止 commit/push/改历史、允许跑测试、必须写 `.auto-review/report.json`。
-- 后端：
-  - `dsh`：`dsh --profile <profile> --permission-mode <mode> --approval-policy <policy> [--add-dir <mirrorDir>] [...extraArgs, '-']`，prompt 经 stdin；cwd=worktree；env 中补 `apiKeyEnv`（来自 credentialsFile refs），删除 `ALL_PROXY/all_proxy`，保留 `http(s)_proxy`。
-  - `custom`：`command + args`，prompt 经 stdin，env 追加 `AUTO_REVIEW_REPORT_PATH`（测试用）。
-- 超时：SIGTERM 独立进程组，2s 后 SIGKILL；返回 `{ok, report, error, durationMs, command, stdout, stderr, timedOut}`。非零退出、缺失/非法报告均 `ok=false`。
-- 报告 schema：`verdict`（no_changes|fixed|needs_changes）、`summary`（必填 string）、`findings[]`（severity critical/high/medium/low/nit、file、line|null、title、detail、fixed）、`changed_files[]`、`tests_run[]`、`notes`。
-- runner 以 `git status --porcelain`（排除 `.auto-review/`）判断实际改动：
-  - 有改动 → `git add -A -- . ':(exclude).auto-review'` → bot 身份提交（`user.name/email=bot.*`、`--no-verify`、`commit.gpgsign=false`，message body 带 `Auto-Review-Commit: <runId>`）→ `git push <ssh_url> HEAD:refs/heads/<sourceBranch>` → 创建 MR；sourceBranch = `<branchPrefix><清洗分支>-<YYYYMMDD-HHmmss>-<4hex>`。
-  - MR payload：`source_branch`、`target_branch`（source 或 default）、`title`（`fix(auto-review): <summary>` 最多 100 字符）、`description`（Markdown：项目/分支/目标/范围/结论、findings、修改文件、完整提交 sha 与标题、@username）、`assignee_ids:[user.id]`、`reviewer_ids:[user.id]`、`labels`（配置非空时逗号拼接）。
-  - 无改动且有 findings 且 verdict!=no_changes 且 `createIssueWhenNoFix` → 创建 issue（指派本人，`issueLabels`）；issue 创建失败视为分支失败。
-  - 无改动、无 findings → 仅记录，推进 state。
-- state 更新：成功的分支推进 `seenRefs[branch]=headSha`、提交加入 `reviewedCommits`；失败分支保留旧 `seenRefs`（不记 reviewed）；`lastError` 记录分支失败或 MR pending 错误。
+- `openReviewSession`：解析 preset（`agentPresets.resolve`，空=默认），读取 `agentDefaultModel.currentSelection()`，在项目目录调用 `ctx.agents.create({ sessionId, meta: { cwd, agentPreset }, agentOptions, setup: presets.mount })`；随后调用 `workspace.get(workspaceId).attachSession(sessionId)` 加入项目；可选通过 `sessionTitle.rename` 命名（`自动审查 · 项目 · 分支`）。
+- 提示词通过 `ctx.sessionController.prompt({ requestId, sessionId, mode: 'queue', content: [{type:'text',text}] })` 提交；等待 `agent.whenIdle()`，循环检查 `subagents.waitForTreeWork`；监听 `agent/error` / `session/event` 记录失败；超时调用 `agent.cancel({kind:'user'})`。结束后 `ctx.sessions.flush` 并 `handle.dispose()`（保留持久化 session 与工作区归属）。
+- worktree：优先 `ctx.worktrees.create(agent, { name, from: headSha })`；失败/不可用时回退 `git worktree add -b <name> <repo>/.agents/worktrees/<name> <headSha>` 并调用 `ctx.workingDirectory.set`。名称无斜杠、唯一；目录位于项目 `.agents/worktrees/`。清理时调用 `ctx.worktrees.exit(agent)`（或回退恢复工作目录），再 `git worktree remove --force`、`prune`、`git branch -D`。
+- 报告：清除旧报告后要求审查会话写出 worktree 内 `.auto-review/report.json`；读取并校验 schema（verdict/summary/findings/changed_files/tests_run/notes）。缺失/非法视为分支失败。
+- 以 `git status --porcelain`（排除报告目录）判断真实改动：有改动 → `git add -A -- . :(exclude)<reportDir>` → bot 身份提交（含 `Auto-Review-Commit: <runId>` trailer）→ 推送到 `auto-review/<...>` 分支（优先 GitLab `ssh_url_to_repo`，否则项目 remote URL）→ 创建 MR；无改动但有 findings → Issue（可选）；否则仅记录。
+- 每次分支审查结束（成功/失败/超时）都在 `finally` 中清理 worktree、删除本地临时分支、销毁审查会话。
 - 产物：`logs/run-*.log`、`runs/<runId>/report.json` 与 `summary.md`，保留最近 `runLogKeep` 份。
 
-## 9. 定时任务（`src/cron.js`）
+## 8. 自动化任务上层维护（`host/schedule-controller.js`）
 
-- 生成 `run-nightly.sh`：设置 HOME、PATH（node 所在目录）、`http_proxy/https_proxy/HTTP_PROXY/HTTPS_PROXY`、清理 `ALL_PROXY/all_proxy`、设置 `NO_PROXY/no_proxy`、cd 项目根、`exec node bin/auto-review.js run --config <config> "$@"`。
-- crontab 托管块：`# >>> auto-review >>>` / `<cron> '<wrapper>' >> '<cronLog>' 2>&1` / `# <<< auto-review <<<`；替换已有块，保留其他行。
-- 手动验证 cron 环境：`<wrapper> --dry-run`。
+- 通过 `ctx.get('schedule')` 或 `ctx.inject(['schedule'], ...)` 接入；无 Schedule 服务时状态 `available=false`，不再提供内置调度回退。
+- 启动、配置保存、`auto_review action=sync`、`POST /auto-review/sync` 触发同步：
+  - 读取 `service.listScheduleProjects()`（工作区发现后的 eligible 项目）。
+  - 遍历 `schedule.catalog()`：识别标记 `[managed-by:dsh-auto-review:<workspaceId>]`；删除旧版单任务标记 `[managed-by:dsh-auto-review]`；删除不在可维护项目集合中的受管任务。
+  - 对每个项目：标题 `自动代码审查 · <title>`（≤120）、指令调用 `auto_review {action:"run", projects:["<workspaceId>"]}` + 标记、timing 为 cron（`schedule.cron/timeZone`）、target `{kind:'new', create:{cwd: project.path, agentPreset?}}`；已存在则按差异 `schedule.edit`（带 `expectedUpdatedAt`），不存在且启用则 `schedule.create`。
+  - `schedule.enabled=false`：更新/暂停现有任务，不再创建新任务；项目被移除则删除任务。
+  - 任务 id 映射写 `<stateDir>/dsh-schedule-tasks.json`。
+- `statusInfo()` 从 catalog 刷新受管任务列表并聚合 `nextRunAt`（最早）、`lastTriggeredAt`（最新 lastDelivery）、`tasks[]`。
+- `dispose()`（仅当前活动 controller）暂停全部受管任务，避免插件停用后自动创建的会话调用不存在的工具。
 
-## 10. 环境要点
+## 9. 插件 Host 接口
 
-- 内网 GitLab `192.168.1.200` 必须直连：`src/gitlab.js` 使用显式 `http.Agent/https.Agent`，绕过 `NODE_USE_ENV_PROXY=1` 造成的代理 TLS 断连。
-- DSH 调 opencode-go 需要 `OPENCODE_GO_API_KEY` 与 `http(s)_proxy=http://127.0.0.1:7890`（不能有 `all_proxy`）。
-- SSH 免密在干净环境（`env -i HOME=... PATH=...`）下已验证可用；clone 用项目 `ssh_url_to_repo`。
-- 测试：`npm test` = `node --test test/e2e.test.js test/reviewer.test.js test/schedule.test.js test/plugin.test.js`（e2e/plugin 使用 Mock GitLab + 本地裸仓库 + 假审查器，不依赖外网/真实 GitLab；直接 `node --test` 会把 helpers/fixtures 当测试加载，不推荐）。
+- `index.js`：`inject=['webServer']`；创建 `AutoReviewService` 与 `ScheduleController`；row config 含 `configFile`、`agentTool`、`dashboard`、`scheduler.{enabled,cron,timeZone}`；注册路由、启动 controller、注册 `auto_review` 工具；卸载时 dispose controller、路由与工具。
+- `host/service.js`：`status()` 返回插件、配置（新结构）、state、工作区项目（合并 state 与受管任务/task 状态/skipReason）、pendingMrs、scheduler（`available/enabled/cron/timeZone/nextRunAt/lastTriggeredAt/tasks/lastError`）、job、recent；`listProjects` 委托工作区发现；`listScheduleProjects` 返回 eligible；`startJob/runJob` 异步执行 `run/preview/baseline`；`syncScheduler` 重新同步任务；`getConfigForUi/updateConfig` 使用可编辑 schema，token 掩码，保存后重新同步。
+- `host/routes.js`：`GET /auto-review/status`、`GET /auto-review/config`、`POST /auto-review/config`、`POST /auto-review/run`、`POST /auto-review/baseline`、`POST /auto-review/sync`；JSON envelope，POST 要求 JSON content-type 与同源 Origin，忙碌 409。
+- `host/tool.js`：`auto_review` 工具 action `status|preview|run|baseline|sync` + `projects`；输出简洁文本；`isConcurrencySafe=false`。
+- `client.js`：侧边栏入口与仪表盘；状态页展示工作区项目/跳过原因/任务状态、调度可用性与受管任务数；配置页按新 schema 分组编辑（工作区项目/GitLab/审查/输出与 Bot/运行时/定时运行）。
 
-## 11. DSH 插件模式（`@local/dsh-auto-review`）
+## 10. 测试
 
-- 包同时是 DSH Web bundle：`package.json` 声明 `dsh.bundle.patch=./cordis.patch.yml` 与 `dsh.client`；row id `dsh-auto-review`；`exports` 提供 `.`（index.js）、`./client`、`./locale/*.json`、`./icon`。
-- `index.js`：`export const inject = ['webServer']`；创建 `AutoReviewService`，按 row config（`configFile`、`agentTool`、`scheduler.{enabled,cron,timeZone,runOnStart}`）创建 `CronScheduler`（`cron`/`timeZone` 留空回退 `config.json` 的 `schedule.*`）；在 `ctx.effect` 中注册 `/auto-review` 路由并启动调度器；用 `ctx.inject(['tools'], ...)` 注册 `auto_review` 工具；卸载时清理定时器、路由与工具。
-- `host/service.js`：复用 `src/config.js`、`src/gitlab.js`、`src/runner.js`、`src/state.js`；`loadAppConfig()` 每次任务重新读取配置；`status()` 返回插件/配置/状态/项目/pendingMrs/调度器/当前 job/最近 5 次真实运行；`startJob(kind)` 异步启动（忙时返回 `busy`），`runJob(kind)` 等待完成返回 `JobResult`；`runScheduled()` 供调度器触发（忙时跳过）；运行日志通过自定义 logger 捕获到 job.logs 并写 `logs/run-*.log`；`buildReviewerEnvForConfig()` 为 DSH 子进程补齐代理/NO_PROXY/CA。
-- `host/routes.js`：`GET /auto-review/status`、`POST /auto-review/run`（`{dryRun?, projects?}`）、`POST /auto-review/baseline`；统一 JSON envelope；同源校验、JSON content-type、busy=409、非法请求 400、未知路径 404。
-- `host/tool.js`：`buildAutoReviewTool(service)` 注册 `auto_review` 工具，`action=status|preview|run|baseline` + 可选 `projects`；输出简洁文本渲染 MR/Issue 链接、错误与调度信息。
-- `host/scheduler.js`：`CronScheduler` 基于 `src/schedule.js` 的 `nextCronOccurrence()`（5 字段 cron、列表/范围/步长、`@daily` 等别名、IANA 时区、10 年搜索窗口覆盖闰日），支持注入 `now`/`setTimeoutImpl`/`clearTimeoutImpl` 供测试。
-- `client.js`：`window.__ModuleLoader__.load({ id: '@local/dsh-auto-review', factory(require){...} })`；注册 `sidebar.panellist`（id `dsh-auto-review`）与 `main`（key `dsh-auto-review`）；仪表盘展示状态、摘要、项目、最近运行、job 日志，操作按钮刷新/预览/立即运行/建立基线；仅用 `--dsw-alias-*` 主题 token 与 `ar-` 前缀样式；轮询与 AbortController 清理；中英文。
-- 迁移：插件调度器接管夜间任务后卸载外部 crontab（`uninstall-cron`）；CLI 与 `install-cron` 保留给 headless/无 DSH 场景。插件调度器仅要求 DSH Host 运行，停机期间不补跑。
+`npm test` = `node --test test/config.test.js test/reviewer.test.js test/schedule.test.js test/workspace.test.js test/plugin.test.js`。测试使用本地 git fixture（本地 bare origin + 工作区仓库）、Mock GitLab 与假 DSH 服务（agents/sessionController/workspaceRegistry/worktrees/schedule/workingDirectory），不依赖外网、真实 DSH Host 或模型 API。

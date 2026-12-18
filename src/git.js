@@ -5,9 +5,9 @@ import { ensureDir, runCommand, randomId, shortSha } from './util.js';
 const COMMIT_FORMAT = '%H%x1f%an%x1f%ae%x1f%aI%x1f%cI%x1f%s%x1f%b%x1e';
 
 export async function runGit(args, options = {}) {
-  const { cwd, gitDir, timeoutMs = 300000, allowNonZero = true, env = process.env } = options;
+  const { cwd, repoDir, timeoutMs = 300000, allowNonZero = true, env = process.env } = options;
   const fullArgs = [];
-  if (gitDir) fullArgs.push(`--git-dir=${gitDir}`);
+  if (repoDir) fullArgs.push('-C', repoDir);
   fullArgs.push(...args);
   const mergedEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
   const res = await runCommand('git', fullArgs, { cwd, timeoutMs, env: mergedEnv, allowNonZero });
@@ -19,66 +19,69 @@ export async function runGit(args, options = {}) {
   return res;
 }
 
-export function mirrorPathFor(config, projectId) {
-  return path.join(config._meta.reposDir, `${projectId}.git`);
+function looksLikeGitDir(dir) {
+  return fs.existsSync(path.join(dir, 'HEAD')) || fs.existsSync(path.join(dir, '.git'));
 }
 
-function mirrorLooksValid(mirror) {
-  return fs.existsSync(path.join(mirror, 'HEAD')) && fs.existsSync(path.join(mirror, 'objects'));
+/**
+ * Inspect a local checkout: whether it is a git work tree and its configured remote.
+ */
+export async function inspectRepository(repoDir, remote = 'origin') {
+  if (typeof repoDir !== 'string' || repoDir.trim() === '') {
+    return { ok: false, reason: 'missing-path', error: '项目路径为空' };
+  }
+  if (!fs.existsSync(repoDir)) {
+    return { ok: false, reason: 'missing-path', error: `目录不存在: ${repoDir}` };
+  }
+  if (!looksLikeGitDir(repoDir)) {
+    return { ok: false, reason: 'not-git', error: `不是 git 仓库: ${repoDir}` };
+  }
+  const top = await runGit(['rev-parse', '--show-toplevel'], { cwd: repoDir, allowNonZero: true });
+  if (top.code !== 0 || !top.stdout.trim()) {
+    return { ok: false, reason: 'not-git', error: `不是 git 仓库: ${repoDir}` };
+  }
+  const remoteRes = await runGit(['remote', 'get-url', remote], { cwd: repoDir, allowNonZero: true });
+  const remoteUrl = remoteRes.code === 0 ? remoteRes.stdout.trim() : null;
+  let commonDir = null;
+  const commonRes = await runGit(['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: repoDir, allowNonZero: true });
+  if (commonRes.code === 0 && commonRes.stdout.trim()) commonDir = commonRes.stdout.trim();
+  return {
+    ok: true,
+    repositoryRoot: top.stdout.trim(),
+    remoteUrl,
+    commonDir,
+  };
 }
 
-export async function ensureMirror({ project, config, logger }) {
-  const url = project.sshUrl;
-  if (!url) throw new Error(`项目 ${project.pathWithNamespace} 缺少 clone URL (ssh_url_to_repo)`);
-  const mirror = mirrorPathFor(config, project.id);
-  const timeoutMs = config.runtime.gitTimeoutMs || 300000;
-  const filter = config.runtime.cloneFilter;
-  await ensureDir(path.dirname(mirror));
-
-  if (mirrorLooksValid(mirror)) {
-    try {
-      const bare = await runGit(['rev-parse', '--is-bare-repository'], { gitDir: mirror, allowNonZero: false });
-      if (bare.stdout.trim() !== 'true') throw new Error('镜像不是 bare 仓库');
-      const cur = await runGit(['remote', 'get-url', 'origin'], { gitDir: mirror });
-      if (cur.code === 0 && cur.stdout.trim() !== url) {
-        await runGit(['remote', 'set-url', 'origin', url], { gitDir: mirror, allowNonZero: false });
-      }
-      const res = await runGit(['remote', 'update', '--prune'], { gitDir: mirror, timeoutMs });
-      if (res.code !== 0 || res.timedOut) throw new Error((res.stderr || res.stdout || '').trim().slice(0, 500) || `exit ${res.code}`);
-      return { mirror, cloned: false };
-    } catch (err) {
-      logger?.warn(`镜像更新失败，尝试重新克隆 ${project.pathWithNamespace}: ${err.message}`);
-    }
-  }
-
-  const cloneArgs = ['clone', '--mirror'];
-  if (filter) cloneArgs.push(`--filter=${filter}`);
-  cloneArgs.push(url, mirror);
-  let res = await runGit(cloneArgs, { timeoutMs });
-  if ((res.code !== 0 || res.timedOut) && filter) {
-    logger?.debug?.(`带 --filter=${filter} 克隆失败，回退普通 mirror 克隆`);
-    fs.rmSync(mirror, { recursive: true, force: true });
-    res = await runGit(['clone', '--mirror', url, mirror], { timeoutMs });
-  }
+export async function fetchRemote(repoDir, { remote = 'origin', timeoutMs = 300000, logger } = {}) {
+  const res = await runGit(['fetch', '--prune', '--no-tags', '--no-recurse-submodules', remote], { cwd: repoDir, timeoutMs, allowNonZero: true });
   if (res.code !== 0 || res.timedOut) {
-    fs.rmSync(mirror, { recursive: true, force: true });
-    throw new Error(`git clone 失败 (${project.pathWithNamespace}): ${(res.stderr || res.stdout || '').trim().slice(0, 500)}`);
+    const detail = (res.stderr || res.stdout || '').trim().slice(0, 500);
+    const err = new Error(`git fetch ${remote} 失败: ${res.timedOut ? '超时' : detail || `exit ${res.code}`}`);
+    logger?.debug?.(`fetch ${repoDir} 失败: ${err.message}`);
+    throw err;
   }
-  return { mirror, cloned: true };
+  return res;
 }
 
-export async function listRemoteBranches(mirror, { timeoutMs = 120000 } = {}) {
+export async function listRemoteBranches(repoDir, { remote = 'origin', timeoutMs = 120000 } = {}) {
+  const prefix = `refs/remotes/${remote}/`;
   const res = await runGit([
-    'for-each-ref', 'refs/heads',
-    '--format=%(refname:short)%00%(objectname)%00%(committerdate:unix)%00%(authordate:unix)',
-  ], { gitDir: mirror, timeoutMs, allowNonZero: false });
+    'for-each-ref',
+    prefix,
+    '--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(authordate:unix)',
+  ], { cwd: repoDir, timeoutMs, allowNonZero: false });
   const branches = [];
   for (const line of res.stdout.split('\n')) {
     if (!line.trim()) continue;
     const parts = line.split('\0');
     if (parts.length < 4) continue;
+    const fullRef = parts[0];
+    if (!fullRef.startsWith(prefix)) continue;
+    const name = fullRef.slice(prefix.length);
+    if (!name || name === 'HEAD') continue;
     branches.push({
-      name: parts[0],
+      name,
       sha: parts[1],
       committedAt: Number(parts[2]) || 0,
       authoredAt: Number(parts[3]) || 0,
@@ -88,9 +91,22 @@ export async function listRemoteBranches(mirror, { timeoutMs = 120000 } = {}) {
   return branches;
 }
 
-export async function isAncestor(mirror, oldSha, headSha, options = {}) {
+export async function getDefaultBranch(repoDir, { remote = 'origin', branches = null, fallback = 'main' } = {}) {
+  const symbolic = await runGit(['symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`], { cwd: repoDir, allowNonZero: true });
+  if (symbolic.code === 0 && symbolic.stdout.trim()) {
+    const name = symbolic.stdout.trim();
+    return name.startsWith(`${remote}/`) ? name.slice(remote.length + 1) : name;
+  }
+  const list = branches || await listRemoteBranches(repoDir, { remote });
+  if (fallback && list.some((b) => b.name === fallback)) return fallback;
+  if (list.some((b) => b.name === 'main')) return 'main';
+  if (list.some((b) => b.name === 'master')) return 'master';
+  return list[0]?.name || fallback || 'main';
+}
+
+export async function isAncestor(repoDir, oldSha, headSha, options = {}) {
   const res = await runGit(['merge-base', '--is-ancestor', oldSha, headSha], {
-    gitDir: mirror, timeoutMs: options.timeoutMs || 60000, allowNonZero: true,
+    cwd: repoDir, timeoutMs: options.timeoutMs || 60000, allowNonZero: true,
   });
   if (res.code === 0) return true;
   if (res.code === 1) return false;
@@ -122,7 +138,7 @@ export function parseLogOutput(stdout) {
   return commits;
 }
 
-export async function logCommits(mirror, options = {}) {
+export async function logCommits(repoDir, options = {}) {
   const { headSha, excludeShas = [], since, noMerges = true, maxCount = 500, timeoutMs = 120000 } = options;
   const args = ['log', `--format=${COMMIT_FORMAT}`, '--no-color', `--max-count=${maxCount}`];
   if (noMerges) args.push('--no-merges');
@@ -130,46 +146,59 @@ export async function logCommits(mirror, options = {}) {
   args.push(headSha);
   const excludes = [...new Set(excludeShas.filter(Boolean))];
   if (excludes.length) args.push('--not', ...excludes);
-  const res = await runGit(args, { gitDir: mirror, timeoutMs, allowNonZero: false });
+  const res = await runGit(args, { cwd: repoDir, timeoutMs, allowNonZero: false });
   return parseLogOutput(res.stdout);
 }
 
-export async function parentOf(mirror, sha) {
-  const res = await runGit(['rev-parse', '--verify', '--quiet', `${sha}^`], { gitDir: mirror, allowNonZero: true });
+export async function parentOf(repoDir, sha) {
+  const res = await runGit(['rev-parse', '--verify', '--quiet', `${sha}^`], { cwd: repoDir, allowNonZero: true });
   if (res.code === 0 && res.stdout.trim()) return res.stdout.trim().split('\n')[0];
   return null;
 }
 
-export async function showCommit(mirror, sha, { timeoutMs = 120000 } = {}) {
+export async function showCommit(repoDir, sha, { timeoutMs = 120000 } = {}) {
   const res = await runGit(['show', '--format=fuller', '--stat', '--patch', '--no-color', '--no-ext-diff', sha, '--'], {
-    gitDir: mirror, timeoutMs, allowNonZero: false,
+    cwd: repoDir, timeoutMs, allowNonZero: false,
   });
   return res.stdout;
 }
 
-export async function addWorktree({ mirror, worktreePath, sha, logger }) {
-  if (fs.existsSync(worktreePath)) fs.rmSync(worktreePath, { recursive: true, force: true });
+/** Create a detached (or named-branch) checkout for review work. */
+export async function addWorktree({ repoDir, worktreePath, sha, branch = null, logger }) {
+  if (fs.existsSync(worktreePath)) {
+    try { fs.rmSync(worktreePath, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
   await ensureDir(path.dirname(worktreePath));
-  let res = await runGit(['worktree', 'add', '--detach', worktreePath, sha], { gitDir: mirror, timeoutMs: 600000 });
+  const argsFor = (withBranch) => {
+    if (withBranch && branch) return ['worktree', 'add', '-b', branch, worktreePath, sha];
+    return ['worktree', 'add', '--detach', worktreePath, sha];
+  };
+  let res = await runGit(argsFor(true), { cwd: repoDir, timeoutMs: 600000 });
   if (res.code !== 0) {
     logger?.warn?.(`worktree add 失败，清理后重试: ${(res.stderr || '').trim().slice(0, 200)}`);
-    await runGit(['worktree', 'prune'], { gitDir: mirror });
-    fs.rmSync(worktreePath, { recursive: true, force: true });
-    res = await runGit(['worktree', 'add', '--detach', worktreePath, sha], { gitDir: mirror, timeoutMs: 600000 });
+    await runGit(['worktree', 'prune'], { cwd: repoDir, allowNonZero: true });
+    try { fs.rmSync(worktreePath, { recursive: true, force: true }); } catch { /* ignore */ }
+    res = await runGit(argsFor(false), { cwd: repoDir, timeoutMs: 600000 });
   }
   if (res.code !== 0) throw new Error(`git worktree add 失败: ${(res.stderr || res.stdout || '').trim().slice(0, 400)}`);
   return worktreePath;
 }
 
-export async function removeWorktree({ mirror, worktreePath, logger }) {
+export async function removeWorktree({ repoDir, worktreePath, logger }) {
   try {
-    const res = await runGit(['worktree', 'remove', '--force', worktreePath], { gitDir: mirror, timeoutMs: 60000 });
+    const res = await runGit(['worktree', 'remove', '--force', worktreePath], { cwd: repoDir, timeoutMs: 60000, allowNonZero: true });
     if (res.code !== 0 && fs.existsSync(worktreePath)) fs.rmSync(worktreePath, { recursive: true, force: true });
-    await runGit(['worktree', 'prune'], { gitDir: mirror, timeoutMs: 60000 });
+    await runGit(['worktree', 'prune'], { cwd: repoDir, timeoutMs: 60000, allowNonZero: true });
   } catch (err) {
     logger?.warn?.(`清理 worktree 失败 ${worktreePath}: ${err.message}`);
     try { fs.rmSync(worktreePath, { recursive: true, force: true }); } catch { /* ignore */ }
   }
+}
+
+export async function deleteLocalBranch(repoDir, branch, logger) {
+  if (!branch) return;
+  const res = await runGit(['branch', '-D', branch], { cwd: repoDir, timeoutMs: 60000, allowNonZero: true });
+  if (res.code !== 0) logger?.debug?.(`删除本地分支 ${branch} 跳过: ${(res.stderr || '').trim().slice(0, 200)}`);
 }
 
 function isIgnoredPath(filePath, ignorePaths) {
