@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "自动代码审查",
-    "description": "维护 DSH 工作区中的项目：在当前 DSH 实例内审查新提交，每个分支使用独立的临时 Git worktree 并在完成后删除，审查会话直接归属对应项目，需要时创建指派给本人的修复 MR。提供 auto_review 工具、带配置页的侧边栏仪表盘，并为每个项目维护一条 DSH 自动化任务；依赖 config.json 与 GitLab 凭据；不会自动合并。"
+    "description": "维护 DSH 工作区中的项目：在当前 DSH 实例内审查新提交，每个分支使用独立的临时 Git worktree 并在完成后删除，审查会话直接归属对应项目，需要时创建指派给本人的修复 MR。提供 auto_review 工具、挂载在自动化任务页面内的按项目审查控制入口（含状态与配置弹窗），并为每个项目维护一条 DSH 自动化任务；依赖 config.json 与 GitLab 凭据；不会自动合并。"
   }
 }

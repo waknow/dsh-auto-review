@@ -3,8 +3,8 @@
  * the `/auto-review/*` routes used by the dashboard, the `auto_review` agent
  * tool, and the DSH Automation (Schedule) task upper-layer controller.
  *
- * The browser half (`exports ./client`) renders the sidebar entry and the
- * Auto code review dashboard.
+ * The browser half (`exports ./client`) mounts the per-project review control
+ * entry inside the DSH Automation tasks page, with a status/config dialog.
  * @module @local/dsh-auto-review
  */
 import path from 'node:path';

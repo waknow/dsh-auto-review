@@ -17,7 +17,7 @@
 
 ```
 index.js                 DSH Host 入口：服务、路由、auto_review 工具、Schedule 控制器
-client.js                DSH 浏览器端：侧边栏入口 + 运行状态/配置仪表盘
+client.js                DSH 浏览器端：在「自动化任务」页新增「自动代码审查」标签页 + 状态/配置弹窗
 cordis.patch.yml         bundle patch（row id: dsh-auto-review）
 icon.svg / locale/       插件管理器图标与中英文元数据
 host/service.js          任务编排、状态快照、配置读写、工作区项目列表
@@ -40,7 +40,7 @@ test/                    单测与插件集成测试（本地 git fixture + Mock
 
 ## 插件能力
 
-- **侧边栏「自动代码审查」**：运行状态页展示工作区项目（是否可维护、跳过原因、分支/已审查提交、受管自动化任务状态与下次时间）、摘要、当前任务、最近运行、待重试 MR 与日志；操作按钮：刷新 / 预览（dry-run）/ 立即运行 / 建立基线（内联确认）。配置页按「工作区项目 / GitLab / 审查 / 输出与 Bot / 运行时 / 定时运行」分组编辑 `config.json`；token 掩码保存，保存后自动重新同步 Schedule 受管任务。
+- **「自动化任务」页的「自动代码审查」标签页**：插件不再注册独立侧边栏入口；在 DSH「自动化任务」页面的状态标签栏新增「自动代码审查」标签，与任务列表切换显示。标签页内为每个可维护工作区项目提供独立控制卡片（预览 dry-run / 立即运行 / 建立基线内联确认）；跳过项目折叠在「显示已跳过」列表中。卡片展示项目范围、受管自动化任务状态、下次运行与最近错误；标题旁按钮可刷新状态或打开完整「状态与配置」弹窗（含摘要、当前任务、最近运行、待重试 MR、日志，以及按「工作区项目 / GitLab / 审查 / 输出与 Bot / 运行时 / 定时运行」分组编辑 `config.json` 的配置页）。token 掩码保存，保存后自动重新同步 Schedule 受管任务。
 - **Agent 工具 `auto_review`**：`action` 支持 `status`（默认）、`preview`、`run`、`baseline`、`sync`；`projects` 可选，匹配工作区项目 id、标题或绝对路径（支持 `*` 通配）。`run` 有外部副作用（推送分支、创建 MR/Issue）；`preview` 无副作用；`baseline` 只记录当前远端分支 tips；`sync` 重新同步受管自动化任务。
 - **DSH 自动化任务**：每个可维护项目一条受管任务，标题 `自动代码审查 · <项目标题>`，指令调用 `auto_review {action:"run", projects:["<workspaceId>"]}` 并带标记 `[managed-by:dsh-auto-review:<workspaceId>]`；项目移除/不再可维护时删除任务；关闭 `schedule.enabled` 或插件卸载时暂停任务；插件重载后恢复。任务 id 映射保存在 `<stateDir>/dsh-schedule-tasks.json`，旧版单任务标记 `[managed-by:dsh-auto-review]` 会被清理。
 - **HTTP 接口**：`GET /auto-review/status`、`GET /auto-review/config`、`POST /auto-review/config`、`POST /auto-review/run`、`POST /auto-review/baseline`、`POST /auto-review/sync`；JSON envelope、同源校验与 `application/json` 校验。
@@ -120,7 +120,7 @@ dsh plugin --profile web add link:/home/zhumq/projects/tools/auto-review
 ## 已知边界
 
 - 受管 Schedule 任务到点会新建一个触发会话并调用 `auto_review` 工具（多一次短暂的模型调用）；真正的审查会话由工具在进程内创建，归属对应工作区项目。DSH Host 停机期间不会补跑错过的触发（重开后只补最近一次错过的触发）。
-- 审查会话使用 SSH/本地 git remote 与 GitLab API 推送/建 MR；无 remote、非 Git 仓库、非 GitLab remote（默认）或重复仓库会被跳过并在仪表盘显示原因。
+- 审查会话使用 SSH/本地 git remote 与 GitLab API 推送/建 MR；无 remote、非 Git 仓库、非 GitLab remote（默认）或重复仓库会被跳过并在审查控制入口显示原因。
 - 一个评审工作区中可能有多个工作区项目指向同一仓库（例如同一仓库的两个工作树）；默认只保留注册顺序中最前的一个，其余标记为 `duplicate`。
 - worktree 临时目录位于项目的 `.agents/worktrees/<name>`（复用 worktree 插件约定）；审查结束立即删除 worktree 目录与本地临时分支。若 worktree 插件创建失败则回退普通 `git worktree add`。
 - 自动修复由模型生成，MR 必须由本人确认、跑测试后再合并；本插件不会自动合并。

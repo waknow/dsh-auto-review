@@ -15,7 +15,7 @@
 
 ```
 index.js                      DSH 插件 Host 入口
-client.js                     浏览器端仪表盘/配置页
+client.js                     浏览器端：自动化任务页内的「自动代码审查」标签页 + 状态/配置弹窗
 host/service.js               任务编排、状态快照、配置读写、工作区项目列表
 host/schedule-controller.js   按工作区项目同步 DSH Schedule 受管任务
 host/tool.js                  auto_review 工具（status/preview/run/baseline/sync）
@@ -131,7 +131,7 @@ test/                         单测与插件集成测试
 - `host/service.js`：`status()` 返回插件、配置（新结构）、state、工作区项目（合并 state 与受管任务/task 状态/skipReason）、pendingMrs、scheduler（`available/enabled/cron/timeZone/nextRunAt/lastTriggeredAt/tasks/lastError`）、job、recent；`listProjects` 委托工作区发现；`listScheduleProjects` 返回 eligible；`startJob/runJob` 异步执行 `run/preview/baseline`；`syncScheduler` 重新同步任务；`getConfigForUi/updateConfig` 使用可编辑 schema，token 掩码，保存后重新同步。
 - `host/routes.js`：`GET /auto-review/status`、`GET /auto-review/config`、`POST /auto-review/config`、`POST /auto-review/run`、`POST /auto-review/baseline`、`POST /auto-review/sync`；JSON envelope，POST 要求 JSON content-type 与同源 Origin，忙碌 409。
 - `host/tool.js`：`auto_review` 工具 action `status|preview|run|baseline|sync` + `projects`；输出简洁文本；`isConcurrencySafe=false`。
-- `client.js`：侧边栏入口与仪表盘；状态页展示工作区项目/跳过原因/任务状态、调度可用性与受管任务数；配置页按新 schema 分组编辑（工作区项目/GitLab/审查/输出与 Bot/运行时/定时运行）。
+- `client.js`：不注册独立侧边栏入口；在 DSH「自动化任务」页面（`main` key `schedules`）的状态标签栏注入「自动代码审查」标签，并覆盖标签下方内容区作为独立标签页。每个可维护工作区项目一张紧凑卡片，提供预览/立即运行/建立基线等独立操作与状态展示；跳过项目可展开查看。状态与配置通过弹窗复用运行状态页和配置页（仍按新 schema 分组编辑）。卸载时移除标签并恢复被包裹的自动化任务页面组件。
 
 ## 10. 测试
 

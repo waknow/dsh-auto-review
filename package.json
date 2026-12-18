@@ -25,9 +25,9 @@
     "package.json"
   ],
   "scripts": {
-    "test": "node --test test/config.test.js test/reviewer.test.js test/schedule.test.js test/workspace.test.js test/plugin.test.js",
+    "test": "node --test test/config.test.js test/reviewer.test.js test/schedule.test.js test/workspace.test.js test/plugin.test.js test/client.test.js",
     "test:core": "node --test test/reviewer.test.js test/workspace.test.js",
-    "test:plugin": "node --test test/schedule.test.js test/config.test.js test/plugin.test.js",
+    "test:plugin": "node --test test/schedule.test.js test/config.test.js test/plugin.test.js test/client.test.js",
     "check": "for f in index.js client.js host/*.js src/*.js; do node --check \"$f\" || exit 1; done"
   },
   "engines": {

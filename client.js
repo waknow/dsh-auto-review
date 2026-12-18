@@ -62,6 +62,28 @@ window.__ModuleLoader__.load({
       'actions.hint': ['预览：不改状态、不推送；立即运行：会推送分支并创建指派给本人的 MR；建立基线：跳过未审查提交。', 'Preview: no state changes or pushes; Run now: pushes branches and opens MRs assigned to you; Baseline: skips unreviewed commits.'],
       'action.runHint': ['立即运行（会推送分支并创建指派给本人的 MR）', 'Run now (pushes branches and opens MRs assigned to you)'],
       'action.baselineHint': ['建立基线（把当前分支 tips 标为已见，跳过未审查提交）', 'Baseline (marks current branch tips as seen and skips unreviewed commits)'],
+      'entry.open': ['状态与配置', 'Status and config'],
+      'entry.close': ['关闭', 'Close'],
+      'entry.hide': ['收起', 'Hide'],
+      'entry.show': ['展开', 'Show'],
+      'entry.nextRun': ['下次运行 {{time}}', 'Next run {{time}}'],
+      'entry.skippedReason': ['已跳过：{{reason}}', 'Skipped: {{reason}}'],
+      'entry.empty': ['暂无可维护的工作区项目', 'No maintainable workspace projects'],
+      'entry.emptyHint': ['在 DSH 工作区添加 GitLab 项目后，这里会显示每个项目独立的审查控制入口。', 'Add GitLab projects to the DSH Workspace to see an independent review control entry per project here.'],
+      'entry.runningProject': ['正在运行当前项目', 'Running this project'],
+      'entry.details': ['查看详情', 'View details'],
+      'entry.discard': ['放弃更改', 'Discard changes'],
+      'entry.discardTitle': ['有未保存的配置修改', 'Unsaved configuration changes'],
+      'entry.baselineConfirm': ['只为项目「{{project}}」建立基线：把该项目所有监控分支当前的 tip 标记为已审查，跳过这些未审查提交，也不会创建 MR。确认继续？', 'Create a baseline for {{project}} only: marks the current tip of every monitored branch in that project as reviewed and skips those unreviewed commits; no MRs are created. Continue?'],
+      'entry.unscanned': ['尚未审查', 'Not reviewed yet'],
+      'entry.projectsSummary': ['可维护 {{eligible}} · 共 {{total}} 个项目', '{{eligible}} maintainable · {{total}} projects'],
+      'entry.showSkipped': ['显示已跳过（{{count}}）', 'Show skipped ({{count}})'],
+      'entry.hideSkipped': ['隐藏已跳过（{{count}}）', 'Hide skipped ({{count}})'],
+      'entry.shortPreview': ['预览', 'Preview'],
+      'entry.shortRun': ['运行', 'Run'],
+      'entry.shortBaseline': ['基线', 'Baseline'],
+      'entry.jobResult': ['最近任务：{{ok}} 成功 · {{partial}} 部分成功 · {{failed}} 失败 · {{mrs}} MR · {{issues}} Issue · {{errors}} 错误', 'Latest job: {{ok}} ok · {{partial}} partial · {{failed}} failed · {{mrs}} MRs · {{issues}} issues · {{errors}} errors'],
+      'entry.jobRunning': ['正在运行 {{kind}}…', 'Running {{kind}}…'],
       'baseline.confirmText': ['建立基线会把所有监控分支当前的 tip 标记为已审查，跳过这些未审查的提交，也不会创建 MR。确认继续？', 'Baseline marks the current tip of every monitored branch as reviewed and skips those unreviewed commits; no MRs are created. Continue?'],
       'notice.preview': ['已启动预览任务。', 'Preview job started.'],
       'notice.run': ['已启动运行任务。', 'Run job started.'],
@@ -136,6 +158,7 @@ window.__ModuleLoader__.load({
       'projects.task': ['自动化任务', 'Automation'],
       'projects.taskActive': ['已同步', 'Active'],
       'projects.taskPaused': ['已暂停', 'Paused'],
+      'projects.taskEnded': ['已结束', 'Ended'],
       'projects.taskMissing': ['未同步', 'Not synced'],
       'projects.skipped': ['已跳过', 'Skipped'],
       'projects.skipReason': ['跳过原因', 'Skip reason'],
@@ -735,8 +758,9 @@ window.__ModuleLoader__.load({
     }
 
     function DashboardPage(props) {
-      const [tab, setTab] = React.useState('dashboard');
-      const [visitedConfig, setVisitedConfig] = React.useState(false);
+      const initialTab = props && props.initialTab === 'config' ? 'config' : 'dashboard';
+      const [tab, setTab] = React.useState(initialTab);
+      const [visitedConfig, setVisitedConfig] = React.useState(initialTab === 'config');
       const selectTab = React.useCallback(function selectPageTab(next) {
         if (next === 'config') setVisitedConfig(true);
         setTab(next);
@@ -756,8 +780,655 @@ window.__ModuleLoader__.load({
               'aria-labelledby': 'ar-tab-config',
               style: { display: tab === 'config' ? 'contents' : 'none' },
             },
-              h(ConfigView, { tab: tab, setTab: selectTab }))
+              h(ConfigView, { tab: tab, setTab: selectTab, onDirtyChange: props && props.onConfigDirtyChange }))
           : null);
+    }
+
+    class AutoReviewEntryBoundary extends React.Component {
+      constructor(props) {
+        super(props);
+        this.state = { failed: false };
+      }
+
+      static getDerivedStateFromError() {
+        return { failed: true };
+      }
+
+      componentDidCatch(error) {
+        try { console.error('[dsh-auto-review] automation entry render failed', error); } catch (_) { /* ignore */ }
+      }
+
+      render() {
+        if (this.state.failed) return null;
+        return this.props.children;
+      }
+    }
+
+    function AutoReviewAutomationEntry(props) {
+      const t = useT();
+      const embedded = !!(props && props.embedded);
+      const [snapshot, setSnapshot] = React.useState(null);
+      const [loading, setLoading] = React.useState(true);
+      const [loadError, setLoadError] = React.useState(null);
+      const [refreshing, setRefreshing] = React.useState(false);
+      const [pollEpoch, setPollEpoch] = React.useState(0);
+      const [actionBusy, setActionBusy] = React.useState(false);
+      const [actionKind, setActionKind] = React.useState(null);
+      const [actionProjectId, setActionProjectId] = React.useState(null);
+      const [runningProjectId, setRunningProjectId] = React.useState(null);
+      const [actionError, setActionError] = React.useState(null);
+      const [notice, setNotice] = React.useState('');
+      const [confirmBaselineId, setConfirmBaselineId] = React.useState(null);
+      const [collapsed, setCollapsed] = React.useState(function readCollapsed() {
+        try { return window.localStorage.getItem('dsh-auto-review:collapsed') === '1'; } catch (_) { return false; }
+      });
+      const [showSkipped, setShowSkipped] = React.useState(false);
+      const [modalOpen, setModalOpen] = React.useState(false);
+      const [modalEpoch, setModalEpoch] = React.useState(0);
+      const [modalDirty, setModalDirty] = React.useState(false);
+      const [confirmDiscard, setConfirmDiscard] = React.useState(false);
+      const aliveRef = React.useRef(true);
+      const inflightRef = React.useRef(false);
+      const actionAbortRef = React.useRef(null);
+      const closeButtonRef = React.useRef(null);
+      const openButtonRef = React.useRef(null);
+      const dialogRef = React.useRef(null);
+      const confirmActionRef = React.useRef(null);
+      const baselineTriggerRef = React.useRef(null);
+      const restoreBaselineFocusRef = React.useRef(false);
+
+      React.useEffect(function trackAlive() {
+        aliveRef.current = true;
+        return function cleanupAlive() {
+          aliveRef.current = false;
+          inflightRef.current = false;
+          if (actionAbortRef.current) {
+            try { actionAbortRef.current.abort(); } catch (_) { /* ignore */ }
+            actionAbortRef.current = null;
+          }
+        };
+      }, []);
+
+      React.useEffect(function pollStatus() {
+        if (modalOpen) return undefined;
+        let disposed = false;
+        let timer = null;
+        let controller = null;
+        let first = true;
+        async function tick() {
+          if (disposed) return;
+          controller = typeof AbortController === 'function' ? new AbortController() : null;
+          const result = await requestJson(ROUTE + 'status', { signal: controller ? controller.signal : undefined });
+          if (disposed) return;
+          if (result.ok) {
+            setSnapshot(asObject(result.value) || null);
+            setLoadError(null);
+          } else if (!(result.error && result.error.code === 'aborted')) {
+            setLoadError(result.error || { code: 'internal', message: 'HTTP ' + String(result.status) });
+          }
+          if (first) {
+            first = false;
+            setLoading(false);
+            setRefreshing(false);
+          }
+          if (!disposed) {
+            const data = result.ok ? asObject(result.value) : null;
+            const nextJob = data && asObject(data.job) ? asObject(data.job) : null;
+            const delay = nextJob && nextJob.status === 'running' ? POLL_RUNNING_MS : POLL_IDLE_MS;
+            timer = setTimeout(tick, delay);
+          }
+        }
+        tick();
+        return function stopPolling() {
+          disposed = true;
+          if (timer) clearTimeout(timer);
+          if (controller) { try { controller.abort(); } catch (_) { /* ignore */ } }
+        };
+      }, [pollEpoch, modalOpen]);
+
+      const snap = asObject(snapshot) || {};
+      const job = asObject(snap.job) || {};
+      const jobStatus = ['idle', 'running', 'success', 'failed'].indexOf(job.status) >= 0 ? job.status : 'idle';
+      const jobResultObj = asObject(job.result);
+      const resultFailed = jobStatus === 'success' && jobResultObj !== undefined && jobResultObj.ok === false;
+      const effectiveStatus = resultFailed ? 'failed' : jobStatus;
+      const statusText = jobStatus === 'success' && resultFailed ? t('status.completedWithFailures') : t('status.' + effectiveStatus);
+      const busy = jobStatus === 'running' || refreshing || actionBusy;
+      const projects = asArray(snap.projects);
+      const eligibleProjects = projects.filter(function isEligible(entry) {
+        const project = asObject(entry);
+        return !project || project.eligible !== false;
+      });
+      const skippedProjects = projects.filter(function isSkipped(entry) {
+        const project = asObject(entry);
+        return project !== undefined && project.eligible === false;
+      });
+      const state = asObject(snap.state) || {};
+      const scheduler = asObject(snap.scheduler) || {};
+      const scheduleTimeZone = asString(scheduler.timeZone);
+      const config = asObject(snap.config) || {};
+      const gitlab = asObject(config.gitlab) || {};
+      const baseUrl = asString(gitlab.baseUrl);
+      const plugin = asObject(snap.plugin) || {};
+      const version = asString(plugin.version);
+      const totalProjects = asNumber(state.totalProjects, projects.length);
+      const hasConfigError = snap.configError !== null && snap.configError !== undefined && snap.configError !== false && snap.configError !== '';
+
+      React.useEffect(function clearRunningProject() {
+        if (jobStatus !== 'running' && runningProjectId !== null) setRunningProjectId(null);
+      }, [jobStatus, runningProjectId]);
+
+      React.useEffect(function clearFinishedNotice() {
+        if (jobStatus === 'success' || jobStatus === 'failed') setNotice('');
+      }, [jobStatus]);
+
+      React.useEffect(function focusBaselineConfirm() {
+        if (confirmBaselineId === null) return;
+        const target = confirmActionRef.current;
+        if (target && typeof target.focus === 'function') {
+          try { target.focus(); } catch (_) { /* ignore */ }
+        }
+      }, [confirmBaselineId]);
+
+      React.useEffect(function restoreBaselineTriggerFocus() {
+        if (confirmBaselineId !== null || !restoreBaselineFocusRef.current) return;
+        restoreBaselineFocusRef.current = false;
+        const target = baselineTriggerRef.current;
+        if (target && target.isConnected !== false && typeof target.focus === 'function') {
+          try { target.focus(); } catch (_) { /* ignore */ }
+        }
+      }, [confirmBaselineId]);
+
+      React.useEffect(function focusModalClose() {
+        if (!modalOpen) return undefined;
+        const target = closeButtonRef.current;
+        if (target && typeof target.focus === 'function') {
+          try { target.focus(); } catch (_) { /* ignore */ }
+        }
+        return function restoreModalOpenerFocus() {
+          const opener = openButtonRef.current;
+          if (opener && typeof opener.focus === 'function') {
+            try { opener.focus(); } catch (_) { /* ignore */ }
+          }
+        };
+      }, [modalOpen]);
+
+      const onRefresh = function onRefresh() {
+        if (busy) return;
+        setActionError(null);
+        setNotice('');
+        setRefreshing(true);
+        setPollEpoch(function (n) { return n + 1; });
+      };
+
+      const startProjectAction = function startProjectAction(kind, project, projectTitle) {
+        const workspaceId = asString(project.workspaceId || project.id);
+        if (!workspaceId || busy || inflightRef.current) return;
+        let path = ROUTE + 'run';
+        let body = { projects: [workspaceId] };
+        if (kind === 'preview') {
+          body = { dryRun: true, projects: [workspaceId] };
+        } else if (kind === 'baseline') {
+          path = ROUTE + 'baseline';
+          body = { projects: [workspaceId] };
+        }
+        inflightRef.current = true;
+        setActionBusy(true);
+        setActionKind(kind);
+        setActionProjectId(workspaceId);
+        setActionError(null);
+        setNotice('');
+        restoreBaselineFocusRef.current = true;
+        setConfirmBaselineId(null);
+        if (actionAbortRef.current) {
+          try { actionAbortRef.current.abort(); } catch (_) { /* ignore */ }
+        }
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        actionAbortRef.current = controller;
+        requestJson(path, { method: 'POST', body: body, signal: controller ? controller.signal : undefined }).then(function done(result) {
+          if (!aliveRef.current) return;
+          if (result.ok) {
+            setRunningProjectId(workspaceId);
+            const nextJob = result.value && asObject(result.value.job) ? result.value.job : null;
+            if (nextJob) {
+              setSnapshot(function mergeJob(prev) {
+                if (!prev || asObject(prev) === undefined) return prev;
+                return Object.assign({}, prev, { job: nextJob });
+              });
+            }
+            setNotice(t('notice.' + kind) + (projectTitle ? ' · ' + projectTitle : ''));
+            setPollEpoch(function (n) { return n + 1; });
+          } else {
+            setActionError({ status: result.status, error: result.error });
+            if (result.status === 409 || (result.error && result.error.code === 'busy')) {
+              setPollEpoch(function (n) { return n + 1; });
+            }
+          }
+        }).finally(function finish() {
+          if (actionAbortRef.current === controller) actionAbortRef.current = null;
+          inflightRef.current = false;
+          if (aliveRef.current) {
+            setActionBusy(false);
+            setActionKind(null);
+            setActionProjectId(null);
+          }
+        });
+      };
+
+      const openPanel = function openPanel() {
+        setModalEpoch(function (n) { return n + 1; });
+        setModalDirty(false);
+        setConfirmDiscard(false);
+        setModalOpen(true);
+      };
+
+      const closeModalNow = function closeModalNow() {
+        setConfirmDiscard(false);
+        setModalDirty(false);
+        setModalOpen(false);
+        setPollEpoch(function (n) { return n + 1; });
+      };
+
+      const requestCloseModal = function requestCloseModal() {
+        if (modalDirty) {
+          setConfirmDiscard(true);
+          return;
+        }
+        closeModalNow();
+      };
+
+      const toggleCollapsed = function toggleCollapsed() {
+        setCollapsed(function (value) {
+          const next = !value;
+          try { window.localStorage.setItem('dsh-auto-review:collapsed', next ? '1' : '0'); } catch (_) { /* ignore */ }
+          return next;
+        });
+      };
+
+      let actionErrorText = '';
+      if (actionError) {
+        const err = asObject(actionError.error) || {};
+        if (actionError.status === 409 || err.code === 'busy') actionErrorText = t('error.busy');
+        else actionErrorText = errorText(actionError.error) || t('error.generic');
+      }
+
+      const head = h('div', { className: 'ar-auto-head' },
+        h('div', { className: 'ar-auto-head-main' },
+          h('h2', { className: 'ar-auto-title' }, t('page.title')),
+          h('span', { className: 'ar-status ar-status-' + effectiveStatus, role: 'status' },
+            h('span', { className: 'ar-status-dot', 'aria-hidden': 'true' }),
+            statusText),
+          version !== '' ? h('span', { className: 'ar-version' }, 'v' + version) : null,
+          h('span', { className: 'ar-auto-count' }, t('entry.projectsSummary', { eligible: eligibleProjects.length, total: totalProjects }))),
+        h('div', { className: 'ar-auto-head-actions' },
+          h('button', { type: 'button', className: 'ar-btn ar-btn-sm', onClick: onRefresh, disabled: busy, 'aria-busy': refreshing ? 'true' : undefined, title: t('action.refreshHint') }, t('refresh')),
+          h('button', { type: 'button', ref: openButtonRef, className: 'ar-btn ar-btn-sm ar-btn-primary', onClick: openPanel }, t('entry.open')),
+          embedded ? null : h('button', { type: 'button', className: 'ar-btn ar-btn-sm', onClick: toggleCollapsed, 'aria-expanded': collapsed ? 'false' : 'true', 'aria-controls': 'ar-auto-projects-body' }, collapsed ? t('entry.show') : t('entry.hide'))));
+
+      if (loading && !snapshot) {
+        return h('section', { className: 'ar-auto-panel', 'aria-label': t('page.title') },
+          h('div', { className: 'ar-auto-inner' },
+            head,
+            h('div', { className: 'ar-auto-state', role: 'status' },
+              h('div', { className: 'ar-spinner', 'aria-hidden': 'true' }),
+              h('span', null, t('loading')))));
+      }
+
+      if (!snapshot) {
+        return h('section', { className: 'ar-auto-panel', 'aria-label': t('page.title') },
+          h('div', { className: 'ar-auto-inner' },
+            head,
+            h('div', { className: 'ar-banner ar-banner-error', role: 'alert' },
+              h('div', { className: 'ar-banner-title' }, t('loadFailed')),
+              h('p', { className: 'ar-banner-text' }, errorText(loadError) || t('error.unknown'))),
+            h('div', { className: 'ar-auto-state' },
+              h('button', { type: 'button', className: 'ar-btn ar-btn-sm', onClick: onRefresh, disabled: refreshing }, refreshing ? t('loading') : t('retry')))));
+      }
+
+      const projectCards = eligibleProjects.map(function projectCard(projectEntry, index) {
+        const project = asObject(projectEntry) || {};
+        const workspaceId = asString(project.workspaceId || project.id);
+        const name = asString(project.title) || asString(project.pathWithNamespace) || asString(project.path) || ('#' + String(project.id !== undefined ? project.id : index));
+        const taskActive = project.taskStatus === 'active';
+        const taskLabel = !project.taskId
+          ? t('projects.taskMissing')
+          : taskActive
+            ? t('projects.taskActive')
+            : project.taskStatus === 'ended'
+              ? t('projects.taskEnded')
+              : t('projects.taskPaused');
+        const url = buildProjectUrl(baseUrl, project.pathWithNamespace);
+        const isRunningProject = runningProjectId === workspaceId && jobStatus === 'running';
+        const startingPreview = actionBusy && actionKind === 'preview' && actionProjectId === workspaceId;
+        const startingRun = actionBusy && actionKind === 'run' && actionProjectId === workspaceId;
+        const startingBaseline = actionBusy && actionKind === 'baseline' && actionProjectId === workspaceId;
+        const nextRun = taskActive && project.taskNextRunAt
+          ? t('entry.nextRun', { time: formatDateTime(project.taskNextRunAt, scheduleTimeZone || undefined) })
+          : '';
+        const confirmThis = confirmBaselineId === workspaceId;
+        const confirmDomId = 'ar-auto-confirm-' + String(index);
+        return h('article', {
+          className: 'ar-auto-card',
+          key: workspaceId !== '' ? workspaceId : name + '-' + index,
+          onKeyDown: confirmThis ? function onCardKeyDown(event) {
+            if (event.key === 'Escape' || event.key === 'Esc') {
+              event.preventDefault();
+              event.stopPropagation();
+              restoreBaselineFocusRef.current = true;
+              setConfirmBaselineId(null);
+            }
+          } : undefined,
+        },
+          h('div', { className: 'ar-auto-card-row' },
+            h('div', { className: 'ar-auto-card-title-wrap' },
+              h('h3', { className: 'ar-auto-card-title' },
+                url !== ''
+                  ? h('a', { className: 'ar-link', href: url, target: '_blank', rel: 'noopener noreferrer', title: t('link.newTab') }, name)
+                  : h('span', null, name)),
+              h('span', { className: 'ar-badge' + (taskActive ? ' ar-badge-success' : ''), title: t('projects.task') + ': ' + taskLabel + (nextRun !== '' ? ' · ' + nextRun : '') }, taskLabel),
+              isRunningProject ? h('span', { className: 'ar-badge ar-badge-business' }, t('entry.runningProject')) : null),
+            h('div', { className: 'ar-auto-card-actions' },
+              h('button', { type: 'button', className: 'ar-btn ar-btn-xs', disabled: busy, 'aria-busy': startingPreview ? 'true' : undefined, 'aria-label': t('action.preview') + ' · ' + name, title: t('action.previewHint'), onClick: function previewProject() { startProjectAction('preview', project, name); } }, startingPreview ? t('action.starting') : t('entry.shortPreview')),
+              h('button', { type: 'button', className: 'ar-btn ar-btn-xs ar-btn-primary', disabled: busy, 'aria-busy': startingRun ? 'true' : undefined, 'aria-label': t('action.run') + ' · ' + name, title: t('action.runHint'), onClick: function runProject() { startProjectAction('run', project, name); } }, startingRun ? t('action.starting') : t('entry.shortRun')),
+              h('button', { type: 'button', className: 'ar-btn ar-btn-xs ar-btn-warn', disabled: busy, 'aria-busy': startingBaseline ? 'true' : undefined, 'aria-expanded': confirmThis ? 'true' : 'false', 'aria-controls': confirmDomId, 'aria-label': t('action.baseline') + ' · ' + name, title: t('action.baselineHint'), onClick: function askBaseline(event) {
+                if (busy) return;
+                baselineTriggerRef.current = event.currentTarget;
+                setActionError(null);
+                setNotice('');
+                if (confirmThis) {
+                  restoreBaselineFocusRef.current = true;
+                  setConfirmBaselineId(null);
+                } else {
+                  setConfirmBaselineId(workspaceId);
+                }
+              } }, startingBaseline ? t('action.starting') : t('entry.shortBaseline')))),
+          project.lastError
+            ? h('div', { className: 'ar-auto-card-meta' },
+                h('span', { className: 'ar-auto-card-error' }, t('projects.error') + ': ' + errorText(project.lastError)))
+            : null,
+          confirmThis ? h('div', {
+            id: confirmDomId,
+            className: 'ar-auto-card-confirm',
+            role: 'alertdialog',
+            'aria-labelledby': confirmDomId + '-title',
+            'aria-describedby': confirmDomId + '-text',
+          },
+            h('p', { id: confirmDomId + '-title', className: 'ar-auto-confirm-text' }, t('action.baseline') + ' · ' + name),
+            h('p', { id: confirmDomId + '-text', className: 'ar-auto-confirm-text' }, t('entry.baselineConfirm', { project: name })),
+            h('div', { className: 'ar-auto-confirm-actions' },
+              h('button', { type: 'button', className: 'ar-btn ar-btn-sm', disabled: actionBusy, 'aria-label': t('action.cancel') + ' · ' + name, onClick: function cancelBaseline() { restoreBaselineFocusRef.current = true; setConfirmBaselineId(null); } }, t('action.cancel')),
+              h('button', { type: 'button', ref: confirmActionRef, className: 'ar-btn ar-btn-sm ar-btn-warn', disabled: busy, 'aria-busy': startingBaseline ? 'true' : undefined, 'aria-label': t('action.baselineConfirm') + ' · ' + name, onClick: function confirmBaseline() { startProjectAction('baseline', project, name); } }, startingBaseline ? t('action.starting') : t('action.baselineConfirm')))) : null);
+      });
+
+      const modal = modalOpen ? h('div', {
+        className: 'ar-modal-root',
+        onKeyDown: function onModalKeyDown(event) {
+          if (event.key === 'Escape' || event.key === 'Esc') {
+            event.preventDefault();
+            event.stopPropagation();
+            if (confirmDiscard) setConfirmDiscard(false);
+            else requestCloseModal();
+            return;
+          }
+          if (event.key === 'Tab') {
+            const dialog = dialogRef.current;
+            if (dialog && typeof dialog.querySelectorAll === 'function') {
+              const nodes = Array.prototype.slice.call(dialog.querySelectorAll('button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')).filter(function visibleNode(node) {
+                return !node || typeof node.getClientRects !== 'function' || node.getClientRects().length > 0;
+              });
+              if (nodes.length > 0) {
+                const first = nodes[0];
+                const last = nodes[nodes.length - 1];
+                const active = typeof document !== 'undefined' ? document.activeElement : null;
+                const outside = !active || active === dialog || !dialog.contains(active);
+                if (event.shiftKey && (active === first || outside)) {
+                  event.preventDefault();
+                  if (typeof last.focus === 'function') last.focus();
+                } else if (!event.shiftKey && (active === last || outside)) {
+                  event.preventDefault();
+                  if (typeof first.focus === 'function') first.focus();
+                }
+              }
+            }
+          }
+        },
+      },
+        h('div', { className: 'ar-modal-mask', 'aria-hidden': 'true', onClick: function closeFromMask() { requestCloseModal(); } }),
+        h('div', { ref: dialogRef, className: 'ar-modal-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'ar-modal-title', tabIndex: -1 },
+          h('div', { className: 'ar-modal-head' },
+            h('h2', { id: 'ar-modal-title', className: 'ar-modal-title' }, t('entry.open')),
+            h('button', { type: 'button', ref: closeButtonRef, className: 'ar-btn ar-btn-sm', onClick: requestCloseModal }, t('entry.close'))),
+          confirmDiscard ? h('div', { className: 'ar-modal-discard', role: 'alertdialog', 'aria-labelledby': 'ar-modal-discard-title' },
+            h('div', { className: 'ar-banner ar-banner-warn' },
+              h('div', { id: 'ar-modal-discard-title', className: 'ar-banner-title' }, t('entry.discardTitle')),
+              h('p', { className: 'ar-banner-text' }, t('config.resetConfirm')),
+              h('div', { className: 'ar-banner-actions' },
+                h('button', { type: 'button', className: 'ar-btn ar-btn-sm', onClick: function keepEditing() { setConfirmDiscard(false); } }, t('action.cancel')),
+                h('button', { type: 'button', className: 'ar-btn ar-btn-sm ar-btn-warn', onClick: closeModalNow }, t('entry.discard'))))) : null,
+          h('div', { className: 'ar-modal-body' },
+            h(PageBoundary, null, h(DashboardPage, { key: modalEpoch, initialTab: 'dashboard', onConfigDirtyChange: setModalDirty }))))): null;
+
+      const jobResult = jobStatus === 'success' && jobResultObj !== undefined ? jobResultObj : null;
+      const jobResultLine = jobResult !== null ? t('entry.jobResult', {
+        ok: asNumber(jobResult.okProjects, 0),
+        partial: asNumber(jobResult.partialProjects, 0),
+        failed: asNumber(jobResult.failedProjects, 0),
+        mrs: asNumber(jobResult.mrCount, asArray(jobResult.mrs).length),
+        issues: asNumber(jobResult.issueCount, asArray(jobResult.issues).length),
+        errors: asArray(jobResult.errors).length,
+      }) : '';
+      return h(React.Fragment, null,
+        h('section', { className: 'ar-auto-panel', 'aria-label': t('page.title') },
+          h('div', { className: 'ar-auto-inner' },
+            head,
+            jobStatus === 'running' ? h('div', { className: 'ar-auto-result', role: 'status' },
+              t('entry.jobRunning', { kind: jobKindLabel(asString(job.kind), t) })) : null,
+            jobResult !== null ? h('div', { className: 'ar-auto-result', role: 'status' },
+              h('span', null, jobResultLine),
+              h('button', { type: 'button', className: 'ar-btn ar-btn-xs', onClick: openPanel }, t('entry.details'))) : null,
+            hasConfigError ? h('div', { className: 'ar-banner ar-banner-error', role: 'alert' },
+              h('div', { className: 'ar-banner-title' }, t('error.config')),
+              h('p', { className: 'ar-banner-text' }, errorText(snap.configError) || t('error.unknown'))) : null,
+            scheduler.lastError ? h('div', { className: 'ar-banner ar-banner-warn', role: 'status' },
+              h('p', { className: 'ar-banner-text' }, t('scheduler.error', { message: errorText(scheduler.lastError) }))) : null,
+            loadError ? h('div', { className: 'ar-banner ar-banner-error', role: 'alert' },
+              h('p', { className: 'ar-banner-text' }, t('refreshFailed') + ': ' + (errorText(loadError) || t('error.unknown')))) : null,
+            jobStatus === 'failed' && job.error ? h('div', { className: 'ar-banner ar-banner-error', role: 'alert' },
+              h('p', { className: 'ar-banner-text' }, t('job.failed') + ': ' + (errorText(job.error) || t('error.unknown')))) : null,
+            resultFailed ? h('div', { className: 'ar-banner ar-banner-warn', role: 'status' },
+              h('p', { className: 'ar-banner-text' }, t('job.result.notOk'))) : null,
+            actionError ? h('div', { className: 'ar-banner ar-banner-error', role: 'alert' },
+              h('p', { className: 'ar-banner-text' }, actionErrorText || t('error.generic'))) : null,
+            notice !== '' ? h('div', { className: 'ar-banner ar-banner-success', role: 'status' },
+              h('p', { className: 'ar-banner-text' }, notice)) : null,
+            (!embedded && collapsed) ? null : h('div', { id: 'ar-auto-projects-body', className: 'ar-auto-body' },
+              h('p', { className: 'ar-hint ar-auto-hint' }, t('actions.hint')),
+              eligibleProjects.length === 0
+                ? (hasConfigError
+                    ? h('div', { className: 'ar-empty' },
+                        h('div', { className: 'ar-empty-title' }, t('error.config')),
+                        h('p', { className: 'ar-hint' }, errorText(snap.configError) || t('error.unknown')),
+                        h('button', { type: 'button', className: 'ar-btn ar-btn-sm', onClick: openPanel }, t('entry.open')))
+                    : h('div', { className: 'ar-empty' },
+                        h('div', { className: 'ar-empty-title' }, t('entry.empty')),
+                        h('p', { className: 'ar-hint' }, t('entry.emptyHint'))))
+                : h('div', { className: 'ar-auto-projects' }, projectCards),
+              skippedProjects.length > 0 ? h('div', { className: 'ar-auto-skipped' },
+                h('button', { type: 'button', className: 'ar-auto-skipped-toggle', 'aria-expanded': showSkipped ? 'true' : 'false', onClick: function toggleSkipped() { setShowSkipped(function (value) { return !value; }); } }, showSkipped ? t('entry.hideSkipped', { count: skippedProjects.length }) : t('entry.showSkipped', { count: skippedProjects.length })),
+                showSkipped ? h('div', { className: 'ar-auto-skipped-list' }, skippedProjects.map(function skippedChip(entry, index) {
+                  const project = asObject(entry) || {};
+                  const name = asString(project.title) || asString(project.pathWithNamespace) || asString(project.path) || ('#' + String(index));
+                  const reason = asString(project.skipReason);
+                  const detail = asString(project.skipDetail);
+                  return h('span', { className: 'ar-auto-skip-chip', title: detail || reason, key: name + '-' + index }, name + ' · ' + (reason || t('projects.skipped')));
+                })) : null) : null))),
+        modal);
+    }
+
+    function AutomationPageHost(props) {
+      const OriginalPage = props.original;
+      const scheduleProps = props.scheduleProps;
+      const [tab, setTab] = React.useState('tasks');
+      const [overlayTop, setOverlayTop] = React.useState(0);
+      const hostRef = React.useRef(null);
+      const groupRef = React.useRef(null);
+      const tabButtonRef = React.useRef(null);
+      const tabClassesRef = React.useRef(null);
+      const tabRef = React.useRef('tasks');
+      const savedOriginalActiveRef = React.useRef(null);
+      const originalTabClickRef = React.useRef(false);
+
+      React.useEffect(function installReviewTab() {
+        const host = hostRef.current;
+        if (!host) return undefined;
+        let disposed = false;
+        let group = null;
+        let button = null;
+        let observer = null;
+        let retryTimer = null;
+
+        const findGroup = function findGroup() {
+          const groups = host.querySelectorAll('[role="group"]');
+          for (let i = 0; i < groups.length; i += 1) {
+            if (groups[i].querySelector && groups[i].querySelector('button[aria-pressed]')) return groups[i];
+          }
+          return null;
+        };
+
+        const updateTop = function updateTop() {
+          if (disposed || !host || !group) return;
+          const hostRect = host.getBoundingClientRect();
+          const groupRect = group.getBoundingClientRect();
+          const next = Math.max(0, Math.round(groupRect.bottom - hostRect.top));
+          setOverlayTop(function keepTop(prev) { return prev === next ? prev : next; });
+        };
+
+        const onGroupClick = function onGroupClick(event) {
+          const target = event.target;
+          if (target && typeof target.closest === 'function' && target.closest('[data-ar-review-tab]')) return;
+          originalTabClickRef.current = true;
+          setTab('tasks');
+        };
+
+        const onReviewTabClick = function onReviewTabClick(event) {
+          event.preventDefault();
+          event.stopPropagation();
+          originalTabClickRef.current = false;
+          setTab(function toggle(current) { return current === 'review' ? 'tasks' : 'review'; });
+        };
+
+        const ensure = function ensure() {
+          if (disposed) return;
+          if (!host.isConnected) return;
+          const found = findGroup();
+          if (!found) {
+            retryTimer = setTimeout(ensure, 120);
+            return;
+          }
+          if (group !== found) {
+            if (group) group.removeEventListener('click', onGroupClick, true);
+            group = found;
+            group.addEventListener('click', onGroupClick, true);
+            groupRef.current = group;
+          }
+          const baseBtn = group.querySelector('button[aria-pressed="false"]:not([data-ar-review-tab])')
+            || group.querySelector('button[aria-pressed]:not([data-ar-review-tab])');
+          const activeBtn = group.querySelector('button[aria-pressed="true"]:not([data-ar-review-tab])');
+          const baseClass = baseBtn ? baseBtn.className : '';
+          const activeClass = activeBtn ? activeBtn.className : baseClass;
+          tabClassesRef.current = { baseClass: baseClass, activeClass: activeClass };
+          if (!button) {
+            button = document.createElement('button');
+            button.type = 'button';
+            button.setAttribute('data-ar-review-tab', '1');
+            button.setAttribute('aria-pressed', 'false');
+            button.textContent = translate('page.title');
+            button.className = baseClass;
+            button.addEventListener('click', onReviewTabClick);
+            tabButtonRef.current = button;
+          }
+          if (button.parentNode !== group) group.appendChild(button);
+          const currentTab = tabRef.current || 'tasks';
+          const classes = tabClassesRef.current;
+          button.className = currentTab === 'review' ? classes.activeClass : classes.baseClass;
+          button.setAttribute('aria-pressed', currentTab === 'review' ? 'true' : 'false');
+          if (typeof MutationObserver === 'function') {
+            if (!observer) {
+              observer = new MutationObserver(function onGroupMutation() {
+                if (disposed || !group || !host) return;
+                if (!button || button.parentNode !== group) {
+                  if (button && group.isConnected) group.appendChild(button);
+                }
+              });
+              observer.observe(group, { childList: true });
+            }
+          }
+          updateTop();
+        };
+
+        ensure();
+        const onResize = function onResize() { updateTop(); };
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('resize', onResize);
+        }
+        let resizeObserver = null;
+        if (typeof ResizeObserver === 'function') {
+          resizeObserver = new ResizeObserver(onResize);
+          resizeObserver.observe(host);
+        }
+
+        return function cleanupReviewTab() {
+          disposed = true;
+          if (retryTimer !== null) clearTimeout(retryTimer);
+          if (observer) { try { observer.disconnect(); } catch (_) { /* ignore */ } }
+          if (resizeObserver) { try { resizeObserver.disconnect(); } catch (_) { /* ignore */ } }
+          if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('resize', onResize);
+          }
+          if (group) group.removeEventListener('click', onGroupClick, true);
+          if (button) {
+            button.removeEventListener('click', onReviewTabClick);
+            if (button.parentNode) button.parentNode.removeChild(button);
+          }
+          groupRef.current = null;
+          tabButtonRef.current = null;
+        };
+      }, []);
+
+      React.useEffect(function syncReviewTabButton() {
+        tabRef.current = tab;
+        const button = tabButtonRef.current;
+        const classes = tabClassesRef.current;
+        if (button && classes) {
+          button.setAttribute('aria-pressed', tab === 'review' ? 'true' : 'false');
+          button.className = tab === 'review' ? classes.activeClass : classes.baseClass;
+        }
+        const group = groupRef.current;
+        if (!group || !classes) return;
+        const originals = Array.prototype.slice.call(group.querySelectorAll('button[aria-pressed]:not([data-ar-review-tab])'));
+        if (tab === 'review') {
+          for (const original of originals) {
+            if (original.getAttribute('aria-pressed') === 'true' || original.className === classes.activeClass) {
+              if (!savedOriginalActiveRef.current) savedOriginalActiveRef.current = { el: original, className: original.className };
+              original.className = classes.baseClass;
+              original.setAttribute('aria-pressed', 'false');
+            }
+          }
+        } else {
+          const saved = savedOriginalActiveRef.current;
+          if (saved && !originalTabClickRef.current && saved.el && saved.el.isConnected !== false) {
+            saved.el.className = saved.className;
+            saved.el.setAttribute('aria-pressed', 'true');
+          }
+          savedOriginalActiveRef.current = null;
+          originalTabClickRef.current = false;
+        }
+      }, [tab]);
+
+      return h('div', { ref: hostRef, className: 'ar-sched-host', 'data-ar-tab': tab },
+        h('div', { className: 'ar-sched-body' }, h(OriginalPage, scheduleProps)),
+        tab === 'review' ? h('div', { className: 'ar-review-overlay', style: { top: String(overlayTop) + 'px' } },
+          h(AutoReviewEntryBoundary, null, h(AutoReviewAutomationEntry, { embedded: true }))) : null);
     }
 
     function StatCard(props) {
@@ -1033,6 +1704,14 @@ window.__ModuleLoader__.load({
               const scanned = project.lastScannedAt ? t('projects.lastScanned') + ' ' + formatDateTime(project.lastScannedAt) : t('projects.neverScanned');
               const skipped = !eligible;
               const taskActive = project.taskStatus === 'active';
+              const unscanned = !skipped && !project.lastScannedAt && !inScope;
+              const taskLabel = !project.taskId
+                ? t('projects.taskMissing')
+                : taskActive
+                  ? t('projects.taskActive')
+                  : project.taskStatus === 'ended'
+                    ? t('projects.taskEnded')
+                    : t('projects.taskPaused');
               return h('div', { className: 'ar-row', key: asString(project.id) + '-' + name + '-' + index },
                 h('div', { className: 'ar-row-main' },
                   url !== ''
@@ -1040,9 +1719,9 @@ window.__ModuleLoader__.load({
                     : h('span', { className: 'ar-row-title' }, name),
                   skipped
                     ? h('span', { className: 'ar-badge ar-badge-warn', title: asString(project.skipDetail) }, t('projects.skipped') + (project.skipReason ? ' · ' + asString(project.skipReason) : ''))
-                    : h('span', { className: 'ar-badge' + (inScope ? ' ar-badge-success' : '') }, inScope ? t('projects.inScope') : t('projects.outScope')),
+                    : h('span', { className: 'ar-badge' + (inScope ? ' ar-badge-success' : '') }, unscanned ? t('entry.unscanned') : (inScope ? t('projects.inScope') : t('projects.outScope'))),
                   !skipped
-                    ? h('span', { className: 'ar-badge' + (taskActive ? ' ar-badge-success' : '') }, t('projects.task') + ': ' + (project.taskId ? (taskActive ? t('projects.taskActive') : t('projects.taskPaused')) : t('projects.taskMissing')))
+                    ? h('span', { className: 'ar-badge' + (taskActive ? ' ar-badge-success' : '') }, t('projects.task') + ': ' + taskLabel)
                     : null),
                 h('div', { className: 'ar-row-meta' },
                   asString(project.path) !== '' ? h('span', { className: 'ar-meta-item' }, t('projects.path') + ' ', h('code', { className: 'ar-code' }, asString(project.path))) : null,
@@ -1667,6 +2346,16 @@ window.__ModuleLoader__.load({
       const needsCreate = data !== null && data.exists === false;
       const dirty = hasUserChanges || needsCreate;
 
+      React.useEffect(function reportDirtyChange() {
+        if (props && typeof props.onDirtyChange === 'function') props.onDirtyChange(dirty);
+      }, [dirty]);
+
+      React.useEffect(function clearDirtyOnUnmount() {
+        return function cleanupDirtyFlag() {
+          if (props && typeof props.onDirtyChange === 'function') props.onDirtyChange(false);
+        };
+      }, []);
+
       React.useEffect(function trackAlive() {
         aliveRef.current = true;
         return function cleanupAlive() {
@@ -2038,6 +2727,8 @@ window.__ModuleLoader__.load({
       ".ar-btn-primary{border-color:transparent;background:var(--dsw-alias-button-primary-fill,var(--dsw-alias-brand-primary));color:var(--dsw-alias-label-primary-foreground);}",
       ".ar-btn-primary:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover,var(--dsw-alias-brand-primary));}",
       ".ar-btn-warn{border-color:var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-state-warn-label);}",
+      ".ar-btn-sm{height:26px;padding:0 9px;font-size:11.5px;line-height:24px;}",
+      ".ar-btn-xs{height:23px;padding:0 7px;font-size:11px;line-height:21px;}",
       ".ar-banner{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:12px;}",
       ".ar-banner-title{font-weight:600;color:inherit;}",
       ".ar-banner-text{margin:0;overflow-wrap:anywhere;color:inherit;}",
@@ -2124,6 +2815,50 @@ window.__ModuleLoader__.load({
       "@keyframes ar-spin{to{transform:rotate(360deg)}}",
       ".ar-footer{display:flex;flex-direction:column;gap:4px;padding-top:4px;border-top:.5px solid var(--dsw-alias-border-l3);font-size:12px;color:var(--dsw-alias-label-tertiary);}",
       ".ar-footer p{margin:0;overflow-wrap:anywhere;}",
+      ".ar-sched-host{position:relative;box-sizing:border-box;display:flex;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;}",
+      ".ar-sched-body{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;overflow:hidden;}",
+      ".ar-sched-body>*{flex:1;min-width:0;min-height:0;}",
+      ".ar-review-overlay{position:absolute;left:0;right:0;bottom:0;z-index:5;box-sizing:border-box;overflow:auto;background:var(--dsw-alias-bg-base);}",
+      ".ar-review-overlay .ar-auto-panel{height:auto;max-height:none;padding-top:12px;padding-bottom:36px;overflow:visible;border-bottom:0;background:var(--dsw-alias-bg-base);}",
+      ".ar-review-overlay .ar-auto-inner{flex:0 0 auto;min-height:0;}",
+      ".ar-review-overlay .ar-auto-body{overflow:visible;}",
+      ".ar-auto-panel{box-sizing:border-box;display:flex;flex:none;flex-direction:column;max-height:min(40vh,360px);padding:calc(10px + var(--dsh-frame-top-clearance,0px)) 0 8px;overflow:hidden;border-bottom:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.55;}",
+      ".ar-auto-inner{box-sizing:border-box;display:flex;flex:1 1 auto;flex-direction:column;gap:7px;width:100%;max-width:calc(960px + 2*clamp(24px,4vw,48px));min-height:0;margin:0 auto;padding:0 clamp(24px,4vw,48px);}",
+      ".ar-auto-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;min-width:0;}",
+      ".ar-auto-head-main{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-width:0;}",
+      ".ar-auto-title{margin:0;font-size:14px;font-weight:600;line-height:22px;color:var(--dsw-alias-label-primary);}",
+      ".ar-auto-count{font-size:12px;color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere;}",
+      ".ar-auto-head-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;}",
+      ".ar-auto-state{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:14px 8px;color:var(--dsw-alias-label-secondary);font-size:12px;}",
+      ".ar-auto-result{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 10px;min-width:0;font-size:12px;color:var(--dsw-alias-label-secondary);}",
+      ".ar-auto-body{display:flex;flex:1 1 auto;flex-direction:column;gap:5px;min-height:0;overflow:auto;padding-right:2px;}",
+      ".ar-auto-hint{margin:0;font-size:11px;line-height:1.45;color:var(--dsw-alias-label-tertiary);}",
+      ".ar-auto-projects{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:6px;align-items:start;}",
+      ".ar-auto-card{display:flex;flex-direction:column;gap:5px;min-width:0;padding:6px 8px;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-bg-base);}",
+      ".ar-auto-card-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 8px;min-width:0;}",
+      ".ar-auto-card-title-wrap{display:flex;flex:1 1 100px;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0;}",
+      ".ar-auto-card-title{flex:0 1 auto;min-width:0;margin:0;font-size:12.5px;font-weight:600;line-height:1.45;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere;}",
+      ".ar-auto-card-meta{display:flex;flex-wrap:wrap;gap:2px 8px;min-width:0;font-size:11px;color:var(--dsw-alias-label-tertiary);}",
+      ".ar-auto-card-error{min-width:0;color:var(--dsw-alias-state-error-primary);overflow-wrap:anywhere;}",
+      ".ar-auto-card-actions{display:flex;flex:none;flex-wrap:wrap;gap:4px;}",
+      ".ar-auto-skipped{display:flex;flex-direction:column;gap:5px;min-width:0;padding-top:1px;}",
+      ".ar-auto-skipped-toggle{align-self:flex-start;padding:0;border:0;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:11px;line-height:18px;cursor:pointer;}",
+      ".ar-auto-skipped-toggle:hover{color:var(--dsw-alias-label-primary);}",
+      ".ar-auto-skipped-toggle:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-brand-primary));outline-offset:2px;border-radius:2px;}",
+      ".ar-auto-skipped-list{display:flex;flex-wrap:wrap;gap:4px;min-width:0;}",
+      ".ar-auto-skip-chip{display:inline-block;max-width:100%;padding:1px 6px;border:1px solid var(--dsw-alias-border-l3);border-radius:999px;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+      ".ar-auto-card-confirm{display:flex;flex-direction:column;gap:6px;padding:7px 8px;border:1px solid var(--dsw-alias-state-warn-primary);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1);}",
+      ".ar-auto-confirm-text{margin:0;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;}",
+      ".ar-auto-confirm-actions{display:flex;flex-wrap:wrap;gap:5px;}",
+      ".ar-modal-root{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;box-sizing:border-box;padding:max(24px,var(--dsh-frame-overlay-top,24px)) 24px;}",
+      ".ar-modal-mask{position:absolute;inset:0;background:var(--dsw-alias-bg-mask-1);backdrop-filter:var(--dsw-mask-blur);}",
+      ".ar-modal-dialog{position:relative;z-index:1;box-sizing:border-box;display:flex;flex-direction:column;width:min(1120px,100%);height:min(860px,100%);max-height:100%;overflow:hidden;border-radius:var(--dsw-radius-panel,16px);background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));box-shadow:var(--dsw-elevation-prominent);}",
+      ".ar-modal-head{display:flex;flex:none;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-bottom:1px solid var(--dsw-alias-border-l3);}",
+      ".ar-modal-discard{display:flex;flex:none;padding:8px 16px 0;}",
+      ".ar-modal-discard>*{flex:1;}",
+      ".ar-modal-title{margin:0;font-size:14px;font-weight:600;line-height:22px;color:var(--dsw-alias-label-primary);}",
+      ".ar-modal-body{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;overflow:hidden;}",
+      ".ar-modal-body>*{flex:1;min-width:0;min-height:0;}",
       ".ar-panel-icon{display:inline-flex;align-items:center;justify-content:center;flex:none;color:inherit;line-height:0;}",
       "@media (max-width:720px){",
       "  .ar-page{padding:16px 14px 32px;}",
@@ -2131,6 +2866,10 @@ window.__ModuleLoader__.load({
       "  .ar-meta-row{flex-direction:column;align-items:flex-start;gap:2px;}",
       "  .ar-meta-label{min-width:0;}",
       "  .ar-log{height:180px;}",
+      "  .ar-auto-panel{padding:calc(8px + var(--dsh-frame-top-clearance,0px)) 0 6px;max-height:min(48vh,360px);}",
+      "  .ar-auto-inner{padding:0 20px;}",
+      "  .ar-auto-projects{grid-template-columns:minmax(0,1fr);}",
+      "  .ar-modal-root{padding:max(12px,var(--dsh-frame-overlay-top,12px)) 12px;}",
       "}",
       "@media (prefers-reduced-motion:reduce){",
       "  .ar-status-running .ar-status-dot,.ar-spinner{animation:none;}",
@@ -2184,19 +2923,122 @@ window.__ModuleLoader__.load({
           }, 'dsh-auto-review: styles');
         } catch (_) { /* style injection is best-effort */ }
         const slots = ctx.slots;
-        if (!slots || typeof slots.inject !== 'function' || typeof slots.register !== 'function') return;
+        if (!slots || typeof slots.entries !== 'function' || typeof slots.subscribe !== 'function') return;
         try {
-          slots.inject('sidebar.panellist', function sidebarPanel() {
-            return slots.register({
-              name: 'sidebar.panellist',
-              id: 'dsh-auto-review',
-              order: 12,
-              label: function panelLabel() { return translate('panel.label'); },
-            }, PanelIcon);
-          });
-          slots.inject('main', function mainPanel() {
-            return slots.register({ name: 'main', key: 'dsh-auto-review', locale: NS }, DashboardPage);
-          });
+          ctx.effect(function mountAutomationEntry() {
+            let disposed = false;
+            let wrappedEntry = null;
+            let wrappedComponent = null;
+            let originalComponent = null;
+            let fallbackDisposers = [];
+            let fallbackTimer = null;
+
+            const disposeFallback = function disposeFallback() {
+              if (fallbackTimer !== null) {
+                clearTimeout(fallbackTimer);
+                fallbackTimer = null;
+              }
+              if (fallbackDisposers.length === 0) return;
+              for (const dispose of fallbackDisposers) {
+                try { dispose(); } catch (_) { /* ignore */ }
+              }
+              fallbackDisposers = [];
+            };
+
+            const mountFallback = function mountFallback() {
+              fallbackTimer = null;
+              if (disposed || fallbackDisposers.length > 0) return;
+              const disposers = [];
+              try {
+                if (typeof slots.register === 'function') {
+                  disposers.push(slots.register({
+                    name: 'sidebar.panellist',
+                    id: 'dsh-auto-review',
+                    order: 12,
+                    label: function panelLabel() { return translate('panel.label'); },
+                  }, PanelIcon));
+                }
+              } catch (_) { /* sidebar may not be declared */ }
+              try {
+                if (typeof slots.register === 'function') {
+                  disposers.push(slots.register({ name: 'main', key: 'dsh-auto-review', locale: NS }, DashboardPage));
+                }
+              } catch (_) { /* main panel may not be declared */ }
+              fallbackDisposers = disposers;
+              if (disposers.length > 0) {
+                try { console.warn('[dsh-auto-review] Automation tasks page not found; using the fallback sidebar entry'); } catch (_) { /* ignore */ }
+              }
+            };
+
+            const restore = function restore() {
+              if (wrappedEntry && wrappedEntry.component === wrappedComponent) {
+                wrappedEntry.component = originalComponent;
+              }
+              wrappedEntry = null;
+              wrappedComponent = null;
+              originalComponent = null;
+            };
+
+            const pulseMainSlot = function pulseMainSlot() {
+              if (typeof slots.register !== 'function') return;
+              let dispose = null;
+              try {
+                dispose = slots.register({
+                  name: 'main',
+                  key: 'schedules',
+                  priority: 1,
+                }, function AutoReviewSlotPulse() { return null; });
+              } catch (_) {
+                return;
+              }
+              try { dispose(); } catch (_) { /* ignore */ }
+            };
+
+            const sync = function sync() {
+              if (disposed) return;
+              let entries = [];
+              try { entries = slots.entries('main') || []; } catch (_) { entries = []; }
+              const target = entries.find(function findScheduleEntry(entry) {
+                return entry && entry.options && entry.options.key === 'schedules';
+              });
+              if (!target) {
+                restore();
+                if (fallbackTimer === null && fallbackDisposers.length === 0) {
+                  fallbackTimer = setTimeout(mountFallback, 1500);
+                }
+                return;
+              }
+              disposeFallback();
+              if (target.component && target.component.__arWrappedSchedule === true) return;
+              if (wrappedEntry && wrappedEntry !== target) restore();
+              if (typeof target.component !== 'function') {
+                try { console.error('[dsh-auto-review] Automation tasks page component is not wrappable'); } catch (_) { /* ignore */ }
+                return;
+              }
+              const original = target.component;
+              const WrappedSchedulePage = function WrappedSchedulePage(props) {
+                return h(AutomationPageHost, { original: original, scheduleProps: props });
+              };
+              WrappedSchedulePage.__arWrappedSchedule = true;
+              target.component = WrappedSchedulePage;
+              wrappedEntry = target;
+              wrappedComponent = WrappedSchedulePage;
+              originalComponent = original;
+              pulseMainSlot();
+            };
+
+            let unsubscribe = null;
+            try { unsubscribe = slots.subscribe('main', sync); } catch (_) { unsubscribe = null; }
+            sync();
+            return function cleanupAutomationEntry() {
+              disposed = true;
+              if (typeof unsubscribe === 'function') {
+                try { unsubscribe(); } catch (_) { /* ignore */ }
+              }
+              disposeFallback();
+              restore();
+            };
+          }, 'dsh-auto-review: automation page entry');
         } catch (error) {
           try { console.error('[dsh-auto-review] slot registration failed', error); } catch (_) { /* ignore */ }
         }

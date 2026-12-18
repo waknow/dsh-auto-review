@@ -2,8 +2,8 @@
 # The Host half (exports ".") mounts the auto-review service, /auto-review/*
 # routes (status/config/run/baseline/sync), the auto_review agent tool, and the
 # upper-layer controller that maintains DSH Automation (Schedule) tasks.
-# The browser half (exports "./client") adds the sidebar entry, dashboard and
-# configuration page.
+# The browser half (exports "./client") adds the per-project review control
+# entry inside the DSH Automation tasks page, plus the status/config dialog.
 - insert:
     - id: dsh-auto-review
       name: '@local/dsh-auto-review'

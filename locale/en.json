@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Auto code review",
-    "description": "Maintains projects registered in the DSH Workspace: reviews new commits in-process in the current DSH instance, runs each review in a temporary Git worktree that is removed afterwards, places review sessions under their project, and opens fix merge requests assigned to you. Provides the auto_review tool, a sidebar dashboard with a configuration page, and maintains one DSH Automation (Schedule) task per project; relies on config.json and GitLab credentials; never merges automatically."
+    "description": "Maintains projects registered in the DSH Workspace: reviews new commits in-process in the current DSH instance, runs each review in a temporary Git worktree that is removed afterwards, places review sessions under their project, and opens fix merge requests assigned to you. Provides the auto_review tool, a per-project review control entry inside the Automation tasks page with a status/config dialog, and maintains one DSH Automation (Schedule) task per project; relies on config.json and GitLab credentials; never merges automatically."
   }
 }

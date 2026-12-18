@@ -55,7 +55,8 @@
 
 ## 7. Client UI
 
-- 注册 `sidebar.panellist`（id `dsh-auto-review`）与 `main`（key `dsh-auto-review`）；页面含「运行状态」「配置」页签。
+- 不注册 `sidebar.panellist` 与独立 `main` 面板；在 DSH 自动化任务页面（`main` key `schedules`）的状态标签栏注入「自动代码审查」标签，并将标签下方内容区切换为审查标签页；每个可维护工作区项目渲染独立控制卡片（预览/立即运行/建立基线、任务状态、下次运行），跳过项目折叠显示原因。
+- 标题区提供刷新与「状态与配置」弹窗；弹窗内复用原「运行状态」「配置」页签的全部功能。卸载或热重载时恢复原自动化任务页面组件并移除订阅。
 - 运行状态：摘要卡片（工作区项目数、上次运行、最近统计、待重试 MR）、调度下次运行与受管任务数、当前任务/日志、待重试 MR、工作区项目列表（标题、路径、可维护/跳过原因、监控状态、默认分支、分支数、已审查提交数、受管任务状态、最近错误）、最近运行（MR/Issue/错误链接）、底部配置/状态目录与提示。
 - 配置页：按 `CONFIG_SECTIONS`（workspace/gitlab/review/output/runtime/schedule）编辑全部可编辑字段（文本/数字/布尔/下拉/列表/文本域/密码/token 清除），显示调度可用性、受管任务数、下次运行、插件行覆盖提示与调度错误；保存/重置/校验/未保存拦截。
 - 样式使用 `ar-` 前缀与 `--dsw-alias-*` 主题 token；中英文跟随 DSH locale/浏览器语言。
@@ -67,4 +68,4 @@
 - `test/config.test.js`：配置加载/校验/token 掩码保存；ScheduleController 创建/更新/删除/暂停/旧任务清理/不可用状态/状态快照。
 - `test/plugin.test.js`：baseline/preview/run（修复 MR、无改动、needs_changes Issue、报告缺失、超时取消、worktree 回退、首次自动基线）、tool、routes、plugin apply。
 - `test/schedule.test.js`：cron 解析与下次触发计算。
-- 验收：安装 bundle 后侧边栏出现页面；新会话可见 `auto_review` 工具；状态页显示工作区项目与受管 Schedule 任务（每个可维护项目一条）；`preview` 不产生会话/不改 state；实际运行时有权限的会话归属项目、worktree 在结束后删除；`npm test` 与 `npm run check` 全部通过。
+- 验收：安装 bundle 后侧边栏无独立插件入口；自动化任务页面状态标签栏出现「自动代码审查」标签，切到该标签可见每个可维护工作区项目的独立审查控制卡片及状态/配置入口，切回任务标签恢复任务列表；新会话可见 `auto_review` 工具；`preview` 不产生会话/不改 state；实际运行时有权限的会话归属项目、worktree 在结束后删除；`npm test` 与 `npm run check` 全部通过。
