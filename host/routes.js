@@ -1,4 +1,4 @@
-/** HTTP surface of the auto-review plugin: /auto-review/status, config, run, baseline. */
+/** HTTP surface of the auto-review plugin: /auto-review/status, config, project, run, baseline. */
 import { readJsonBody, writeOk, writeError, isSameOrigin } from './http.js';
 
 export const ROUTE_PREFIX = '/auto-review';
@@ -65,6 +65,21 @@ export async function handleAutoReviewRequest(service, req, res) {
         }
         throw err;
       }
+      return;
+    }
+    if (sub === 'project') {
+      if (typeof body.workspaceId !== 'string' || body.workspaceId.trim() === '' || typeof body.enabled !== 'boolean') {
+        writeError(res, 'bad-request', 'workspaceId (string) and enabled (boolean) are required', 400);
+        return;
+      }
+      const result = await service.setProjectReviewEnabled(body.workspaceId.trim(), body.enabled);
+      if (!result.ok) {
+        const code = result.error?.code || 'error';
+        const status = code === 'busy' ? 409 : (code === 'not-found' ? 404 : 400);
+        writeError(res, code, result.error?.message || 'failed to update project review setting', status);
+        return;
+      }
+      writeOk(res, result);
       return;
     }
     const projects = normalizeProjects(body.projects);

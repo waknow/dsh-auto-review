@@ -3,9 +3,15 @@ import path from 'node:path';
 import { loadConfig, validateConfig, loadEditableConfig, saveEditableConfig, PROJECT_ROOT } from '../src/config.js';
 import { createLogger } from '../src/logger.js';
 import { createGitLabClient } from '../src/gitlab.js';
-import { runMain, runBaseline } from '../src/runner.js';
+import {
+  runBaseline, runPreview,
+  prepareReview as runPrepareReview,
+  reportReview as runReportReview,
+  finishReview as runFinishReview,
+} from '../src/runner.js';
+import { launchManualReviewSessions } from '../src/manual-review.js';
 import { discoverWorkspaceProjects, eligibleProjects } from '../src/workspace-projects.js';
-import { loadState, summarizeState } from '../src/state.js';
+import { loadState, saveState, summarizeState, getProjectStateForProject, isProjectReviewEnabled, setProjectReviewEnabled as applyProjectReviewEnabled } from '../src/state.js';
 import { ensureDir, compactTimestamp, randomId } from '../src/util.js';
 
 function normalizeProjectList(value) {
@@ -64,7 +70,15 @@ export class AutoReviewService {
     this.jobPromise = null;
     this.jobQueue = [];
     this.currentLogFile = null;
+    this._stateLock = Promise.resolve();
     this.packageInfo = this.readPackageInfo();
+  }
+
+  /** Serialize state-mutating protocol calls; model review turns run outside this lock. */
+  withStateLock(fn) {
+    const run = this._stateLock.then(fn, fn);
+    this._stateLock = run.then(() => undefined, () => undefined);
+    return run;
   }
 
   readPackageInfo() {
@@ -186,7 +200,41 @@ export class AutoReviewService {
   async listScheduleProjects() {
     const config = this.loadAppConfig();
     const projects = await this.listProjects({ config });
-    return eligibleProjects(projects);
+    const state = loadState(config._meta.stateFile);
+    return eligibleProjects(projects).map((project) => ({
+      ...project,
+      reviewEnabled: isProjectReviewEnabled(state, project),
+    }));
+  }
+
+  async setProjectReviewEnabled(workspaceId, enabled) {
+    return this.withStateLock(() => this.setProjectReviewEnabledLocked(workspaceId, enabled));
+  }
+
+  async setProjectReviewEnabledLocked(workspaceId, enabled) {
+    const id = String(workspaceId ?? '').trim();
+    if (!id) return { ok: false, error: { code: 'bad-request', message: 'workspaceId is required' } };
+    if (this.jobPromise) return { ok: false, error: { code: 'busy', message: 'An auto-review job is already running' } };
+    const config = this.loadAppConfig();
+    const projects = await this.listProjects({ config });
+    const project = projects.find((p) => String(p.workspaceId) === id);
+    if (!project) return { ok: false, error: { code: 'not-found', message: `unknown workspace project: ${id}` } };
+    if (project.eligible === false) {
+      return { ok: false, error: { code: 'not-eligible', message: `project is skipped: ${project.skipReason || 'ineligible'}` } };
+    }
+    const state = loadState(config._meta.stateFile);
+    const entry = applyProjectReviewEnabled(state, project, enabled === true);
+    saveState(config._meta.stateFile, state);
+    const scheduler = await this.syncScheduler() || await this.getSchedulerInfo();
+    return {
+      ok: true,
+      project: {
+        workspaceId: id,
+        title: project.title || null,
+        reviewEnabled: entry?.reviewEnabled !== false,
+      },
+      scheduler,
+    };
   }
 
   getJobSnapshot() {
@@ -345,20 +393,41 @@ export class AutoReviewService {
       const { client, user } = await this.createGitLabContextForJob(config, kind, jobLogger);
       if (user && user.id) jobLogger.info(`GitLab 用户: ${user.username} (id=${user.id}, ${user.name || ''})`);
       let result;
+      const startedAt = this.job?.startedAt || this.now().toISOString();
       if (kind === 'baseline') {
-        const summary = await runBaseline({
+        const summary = await this.withStateLock(() => runBaseline({
+          config, ctx: this.ctx, client, user,
+          logger: jobLogger, projectFilters,
+        }));
+        result = this.buildBaselineResult(summary, logFile);
+      } else if (kind === 'preview') {
+        const summary = await runPreview({
           config, ctx: this.ctx, client, user,
           logger: jobLogger, projectFilters,
         });
-        result = this.buildBaselineResult(summary, logFile);
+        result = this.buildRunResult(summary, logFile, true);
       } else {
-        const dryRun = kind === 'preview';
-        const summary = await runMain({
-          config, ctx: this.ctx, client, user,
-          logger: jobLogger,
-          options: { dryRun, projects: projectFilters, verbose },
+        const launched = await launchManualReviewSessions({
+          config, ctx: this.ctx, logger: jobLogger, projectFilters,
         });
-        result = this.buildRunResult(summary, logFile, dryRun);
+        const finishedAt = this.now().toISOString();
+        result = {
+          ok: launched.errors.length === 0,
+          kind: 'run', runId: null, startedAt, finishedAt, dryRun: false,
+          projects: launched.sessions.length,
+          okProjects: launched.sessions.length,
+          partialProjects: 0,
+          failedProjects: launched.errors.length,
+          reviewedBranches: 0,
+          mrCount: 0,
+          issueCount: 0,
+          pendingMrs: 0,
+          mrs: [], issues: [], errors: launched.errors, reviews: [],
+          baseline: null, planned: null, sessions: launched.sessions,
+          message: launched.sessions.length ? `已启动 ${launched.sessions.length} 个审查会话` : '没有可启动审查的项目',
+          logFile,
+        };
+        jobLogger.info(result.message);
       }
       this.job.result = result;
       this.job.status = 'success';
@@ -452,6 +521,53 @@ export class AutoReviewService {
     };
   }
 
+  async prepareReview({ projects = [], workspaceId = null, runId = null } = {}) {
+    const filters = normalizeProjectList(projects);
+    if (typeof workspaceId === 'string' && workspaceId.trim()) filters.push(workspaceId.trim());
+    return this.withStateLock(async () => {
+      try {
+        const config = this.loadAppConfig();
+        return await runPrepareReview({
+          config, ctx: this.ctx, logger: this.logger, projectFilters: filters, runId,
+        });
+      } catch (err) {
+        return { ok: false, action: 'prepare', error: { code: err?.code || 'internal', message: err?.message || String(err) } };
+      }
+    });
+  }
+
+  async reportReview({ runId, phase, message } = {}) {
+    return this.withStateLock(async () => {
+      try {
+        const config = this.loadAppConfig();
+        return await runReportReview({ config, runId, phase, message, logger: this.logger });
+      } catch (err) {
+        return { ok: false, action: 'report', error: { code: err?.code || 'internal', message: err?.message || String(err) } };
+      }
+    });
+  }
+
+  async finishReview(args = {}) {
+    return this.withStateLock(async () => {
+      try {
+        const config = this.loadAppConfig();
+        const report = args.report && typeof args.report === 'object' && !Array.isArray(args.report)
+          ? args.report
+          : {
+            verdict: args.verdict,
+            summary: args.summary,
+            findings: args.findings,
+            changed_files: args.changed_files,
+            tests_run: args.tests_run,
+            notes: args.notes,
+          };
+        return await runFinishReview({ config, ctx: this.ctx, logger: this.logger, runId: args.runId, report });
+      } catch (err) {
+        return { ok: false, action: 'finish', error: { code: err?.code || 'internal', message: err?.message || String(err) } };
+      }
+    });
+  }
+
   readRecentRuns(runsDir, limit = 5) {
     if (!fs.existsSync(runsDir)) return [];
     let entries;
@@ -462,7 +578,7 @@ export class AutoReviewService {
       if (out.length >= limit) break;
       try {
         const report = JSON.parse(fs.readFileSync(path.join(runsDir, name, 'report.json'), 'utf8'));
-        if (!report || report.dryRun === true) continue;
+        if (!report || report.dryRun === true || !report.finishedAt) continue;
         out.push(toRecentRun(report));
       } catch { /* skip unreadable run */ }
     }
@@ -481,6 +597,7 @@ export class AutoReviewService {
       pendingMrs: [],
       scheduler: schedulerInfo,
       job: this.getJobSnapshot(),
+      activeReviews: [],
       recent: [],
       recentLimit: 5,
     };
@@ -538,6 +655,27 @@ export class AutoReviewService {
         createdAt: p.createdAt || null,
       }));
       snapshot.recent = this.readRecentRuns(meta.runsDir, 5);
+      const timeoutMs = Number(config.review.timeoutMs) || 0;
+      const nowMs = this.now().getTime();
+      snapshot.activeReviews = Object.values(state.activeReviews || {}).map((a) => {
+        const updated = Date.parse(a.updatedAt || a.startedAt || '');
+        const stale = timeoutMs > 0 && Number.isFinite(updated) && (nowMs - updated > timeoutMs);
+        return {
+          runId: a.runId || null,
+          workspaceId: a.workspaceId || null,
+          projectTitle: a.projectTitle || null,
+          path: a.path || null,
+          branch: a.branch || null,
+          baseSha: a.baseSha || null,
+          headSha: a.headSha || null,
+          phase: a.phase || null,
+          source: a.source || null,
+          startedAt: a.startedAt || null,
+          updatedAt: a.updatedAt || null,
+          stale,
+          worktreePath: a.worktreePath || null,
+        };
+      });
     } catch (err) {
       snapshot.stateError = err?.message || String(err);
     }
@@ -549,8 +687,9 @@ export class AutoReviewService {
     }
     const tasks = Array.isArray(schedulerInfo.tasks) ? schedulerInfo.tasks : [];
     snapshot.projects = discovered.map((p) => {
-      const st = state?.projects?.[p.workspaceId] || null;
+      const st = state ? getProjectStateForProject(state, p) : null;
       const task = tasks.find((t) => t.workspaceId === p.workspaceId) || null;
+      const active = snapshot.activeReviews.find((a) => String(a.workspaceId) === String(p.workspaceId)) || null;
       return {
         workspaceId: p.workspaceId,
         id: p.workspaceId,
@@ -569,16 +708,32 @@ export class AutoReviewService {
         lastScannedAt: st?.lastScannedAt || null,
         lastReviewedAt: st?.lastReviewedAt || null,
         lastError: st?.lastError || null,
+        lastReviewStatus: st?.lastReviewStatus || null,
+        lastReviewVerdict: st?.lastReviewVerdict || null,
+        lastReviewRunId: st?.lastReviewRunId || null,
+        lastReviewFinishedAt: st?.lastReviewFinishedAt || null,
+        lastReviewError: st?.lastReviewError || null,
+        activeReview: active ? {
+          runId: active.runId, branch: active.branch, phase: active.phase,
+          startedAt: active.startedAt, updatedAt: active.updatedAt, stale: active.stale,
+        } : null,
         taskId: task?.taskId || null,
         taskStatus: task?.status || null,
         taskNextRunAt: task?.scheduledAt || null,
+        reviewEnabled: st?.reviewEnabled !== false,
       };
-    }).sort((a, b) => (Number(b.inScope) - Number(a.inScope)) || String(a.title || '').localeCompare(String(b.title || '')));
+    }).sort((a, b) => {
+      const rank = (p) => (p.eligible === false ? 2 : (p.reviewEnabled === false ? 1 : 0));
+      return (rank(a) - rank(b))
+        || (Number(b.inScope) - Number(a.inScope))
+        || String(a.title || '').localeCompare(String(b.title || ''));
+    });
     if (state) {
       snapshot.state = {
         ...snapshot.state,
         totalProjects: snapshot.projects.length,
         inScopeProjects: snapshot.projects.filter((p) => p.inScope).length,
+        disabledProjects: snapshot.projects.filter((p) => p.eligible !== false && p.reviewEnabled === false).length,
       };
     }
     return snapshot;

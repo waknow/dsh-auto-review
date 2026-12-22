@@ -48,7 +48,7 @@
     "stateDir": "~/.local/state/auto-review",
     "cacheDir": "~/.cache/auto-review",
     "logDir": "",
-    "maxParallel": 1,
+    "maxParallel": 0,
     "gitTimeoutMs": 300000,
     "runLogKeep": 60
   },

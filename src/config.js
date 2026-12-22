@@ -33,7 +33,7 @@ export const DEFAULT_CONFIG = {
     maxCommitsPerReview: 20,
     maxDiffBytes: 120000,
     extraInstructions: '',
-    /** Timeout for one in-process review Agent turn. */
+    /** Stale/lease timeout for an active review and the maximum review-session turn budget. */
     timeoutMs: 900000,
     reportDir: '.auto-review',
     reportFile: 'report.json',
@@ -58,7 +58,8 @@ export const DEFAULT_CONFIG = {
     stateDir: '~/.local/state/auto-review',
     cacheDir: '~/.cache/auto-review',
     logDir: '',
-    maxParallel: 1,
+    /** Maximum concurrent active reviews; 0 = unlimited. */
+    maxParallel: 0,
     gitTimeoutMs: 300000,
     runLogKeep: 60,
   },
@@ -201,7 +202,7 @@ export const EDITABLE_CONFIG_SCHEMA = {
   'runtime.stateDir': { type: 'string', nonEmpty: true },
   'runtime.cacheDir': { type: 'string' },
   'runtime.logDir': { type: 'string' },
-  'runtime.maxParallel': { type: 'number', integer: true, min: 1 },
+  'runtime.maxParallel': { type: 'number', integer: true, min: 0 },
   'runtime.gitTimeoutMs': { type: 'number', integer: true, min: 1 },
   'runtime.runLogKeep': { type: 'number', integer: true, min: 1 },
   'schedule.enabled': { type: 'boolean' },

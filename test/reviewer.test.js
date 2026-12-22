@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildReviewPrompt, parseReviewReport } from '../src/reviewer.js';
+import { buildReviewPrompt, buildReviewSessionPrompt, normalizeReviewReport, parseReviewReport } from '../src/reviewer.js';
 
 test('parseReviewReport normalizes a valid report', () => {
   const report = parseReviewReport(JSON.stringify({
@@ -44,19 +44,36 @@ test('buildReviewPrompt includes context, report path, commits and diff', () => 
     commits: [{ sha: 'b'.repeat(40), shortSha: 'bbbbbbbb', authorName: 'Tester', authorEmail: 't@example.com', subject: 'feat: x', body: 'body line' }],
     diff: 'diff --git a/a b/a\n+hello',
     worktree: '/tmp/worktree',
-    reportPath: '/tmp/worktree/.auto-review/report.json',
+    runId: 'run-123',
     extraInstructions: '使用简体中文',
     maxDiffBytes: 120000,
     bot: { name: 'auto-review' },
   });
   assert.match(prompt, /Repository: rdc\/pegasus/);
   assert.match(prompt, /Commit range under review: a{40}\.\.b{40}/);
-  assert.match(prompt, /Working tree \(also the current directory of this review session\): \/tmp\/worktree/);
-  assert.match(prompt, /Required report file: \/tmp\/worktree\/\.auto-review\/report\.json/);
+  assert.match(prompt, /Working tree \(work only in this directory; it is not the session default cwd\): \/tmp\/worktree/);
+  assert.match(prompt, /Run ID: run-123/);
+  assert.match(prompt, /action "finish"/);
+  assert.match(prompt, /auto_review\(\{ action: "finish", runId: "run-123"/);
   assert.match(prompt, /使用简体中文/);
   assert.match(prompt, /bbbbbbbb/);
   assert.match(prompt, /\+hello/);
   assert.match(prompt, /Do NOT run git commit/);
+});
+
+test('normalizeReviewReport validates an object and buildReviewSessionPrompt drives prepare/finish', () => {
+  const normalized = normalizeReviewReport({ verdict: 'no_changes', summary: 'ok' });
+  assert.equal(normalized.verdict, 'no_changes');
+  assert.throws(() => normalizeReviewReport({ verdict: 'bad', summary: 'x' }), /verdict/);
+  const prompt = buildReviewSessionPrompt({
+    project: { workspaceId: 'ws-1', title: 'rdc/pegasus' },
+    extraInstructions: '使用简体中文',
+  });
+  assert.match(prompt, /"action":"prepare"/);
+  assert.match(prompt, /"projects":\["ws-1"\]/);
+  assert.match(prompt, /"action":"finish"/);
+  assert.match(prompt, /Do NOT run git commit/);
+  assert.match(prompt, /使用简体中文/);
 });
 
 test('buildReviewPrompt marks truncated diffs', () => {

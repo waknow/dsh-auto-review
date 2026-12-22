@@ -42,6 +42,7 @@ export function buildReviewPrompt({
   diff,
   worktree,
   reportPath,
+  runId,
   extraInstructions,
   maxDiffBytes,
   bot,
@@ -55,6 +56,7 @@ export function buildReviewPrompt({
   const worktreePath = typeof worktree === 'string' && worktree ? worktree : process.cwd();
   const reportFile = (typeof reportPath === 'string' && reportPath)
     || path.join(worktreePath, '.auto-review', 'report.json');
+  const runIdText = typeof runId === 'string' && runId ? runId : '(unknown run id)';
   const botName = (isPlainObject(bot) && bot.name)
     || (typeof bot === 'string' && bot)
     || 'auto-review';
@@ -79,8 +81,9 @@ export function buildReviewPrompt({
     `- Repository: ${projectPath}`,
     `- Branch: ${branchName}`,
     `- Commit range under review: ${base}..${head}`,
-    `- Working tree (also the current directory of this review session): ${worktreePath}`,
-    `- Required report file: ${reportFile}`,
+    `- Working tree (work only in this directory; it is not the session default cwd): ${worktreePath}`,
+    `- Run ID: ${runIdText}`,
+    `- Report delivery: call the auto_review tool with action "finish" for this Run ID`,
   ].join('\n'));
 
   sections.push([
@@ -97,16 +100,15 @@ export function buildReviewPrompt({
 
   sections.push([
     '## Rules',
-    `1. Work directly in the working tree: ${worktreePath}.`,
-    '2. Only modify files needed to fix real defects found in the provided changes. Keep fixes minimal and targeted. Do not modify unrelated files; the only additional file you may create or overwrite is the report file under .auto-review/.',
+    `1. Work directly in the working tree: ${worktreePath}. Use absolute paths or the workdir option so commands and edits happen there, not in the project's main checkout.`,
+    '2. Only modify files needed to fix real defects found in the provided changes. Keep fixes minimal and targeted. Do not modify unrelated files.',
     '3. Do NOT run git commit, git push, git rebase, git reset, git checkout, or otherwise rewrite branch history or switch branches. Leave all source fixes uncommitted in the working tree.',
     '4. You MAY run existing test, build, or typecheck commands in the working tree to validate your changes (prefer fast, targeted commands; avoid network-dependent commands when possible).',
     '5. Do not add new dependencies unless strictly required; prefer minimal fixes.',
     '6. If there is nothing worth fixing, make NO file modifications and report verdict "no_changes". Never invent issues.',
-    `7. You MUST write a strict JSON report to exactly this path: ${reportFile}`,
-    '   - Create the .auto-review directory if it does not exist.',
-    '   - The file must contain a single valid JSON object (UTF-8, no markdown code fences, no commentary outside the JSON).',
-    '   - Writing the report file is required for every outcome, including "no_changes". Do not rely on stdout for the report.',
+    `7. When finished, you MUST call the auto_review tool with action "finish" and runId "${runIdText}" carrying the report fields below (verdict, summary, findings, changed_files, tests_run, notes).`,
+    '   - You may optionally call auto_review with action "report" (runId + phase, e.g. reviewing/fixing/testing) to report progress; it does not complete the review.',
+    '   - Calling finish is required for every outcome, including "no_changes". Do not rely on stdout or a report file for delivery; the plugin handles commit/push/MR and cleanup.',
   ].join('\n'));
 
   sections.push([
@@ -150,7 +152,7 @@ export function buildReviewPrompt({
 
   sections.push([
     '## Final steps',
-    'Inspect the diff and relevant files, apply any necessary minimal fixes, run relevant tests when feasible, then write the report JSON file to the exact path above (and only then finish).',
+    `Inspect the diff and relevant files, apply any necessary minimal fixes, run relevant tests when feasible, then call auto_review({ action: "finish", runId: "${runIdText}", verdict, summary, findings, changed_files, tests_run, notes }) and only then finish. Do not run git commit or git push yourself.`,
   ].join('\n'));
 
   return sections.join('\n\n') + '\n';
@@ -215,22 +217,9 @@ function normalizeFinding(finding, index) {
 }
 
 /**
- * Parse, validate and normalize the JSON review report text. Throws on invalid input.
+ * Validate and normalize a review report object. Throws on invalid input.
  */
-export function parseReviewReport(text) {
-  if (typeof text !== 'string') {
-    throw new Error('Invalid review report: expected JSON text');
-  }
-  const trimmed = text.replace(/^\uFEFF/, '').trim();
-  if (!trimmed) {
-    throw new Error('Invalid review report: empty report');
-  }
-  let raw;
-  try {
-    raw = JSON.parse(trimmed);
-  } catch (err) {
-    throw new Error(`Invalid review report: JSON parse error: ${err.message}`);
-  }
+export function normalizeReviewReport(raw) {
   if (!isPlainObject(raw)) {
     throw new Error('Invalid review report: expected a JSON object');
   }
@@ -259,4 +248,52 @@ export function parseReviewReport(text) {
     tests_run: normalizeStringArray(raw.tests_run, 'tests_run'),
     notes,
   };
+}
+
+/**
+ * Parse, validate and normalize the JSON review report text. Throws on invalid input.
+ */
+export function parseReviewReport(text) {
+  if (typeof text !== 'string') {
+    throw new Error('Invalid review report: expected JSON text');
+  }
+  const trimmed = text.replace(/^\uFEFF/, '').trim();
+  if (!trimmed) {
+    throw new Error('Invalid review report: empty report');
+  }
+  let raw;
+  try {
+    raw = JSON.parse(trimmed);
+  } catch (err) {
+    throw new Error(`Invalid review report: JSON parse error: ${err.message}`);
+  }
+  return normalizeReviewReport(raw);
+}
+
+/**
+ * Prompt handed to a scheduled/manual session that owns the review turn itself.
+ * The session loops prepare -> review -> finish -> prepare until prepare reports done.
+ */
+export function buildReviewSessionPrompt({ project, workspaceId, extraInstructions } = {}) {
+  const projectPath = (isPlainObject(project) && (project.pathWithNamespace || project.path || project.title))
+    || (typeof project === 'string' && project)
+    || 'unknown-project';
+  const wsId = String(workspaceId || (isPlainObject(project) && project.workspaceId) || '');
+  const extra = typeof extraInstructions === 'string' ? extraInstructions.trim() : '';
+  const lines = [
+    `You are the automated code-review session for workspace project ${projectPath} (workspaceId: ${wsId}).`,
+    '',
+    'Do not inspect code or run other commands first. Follow this tool-driven workflow:',
+    `1. Call the auto_review tool with {"action":"prepare","projects":["${wsId}"]}.`,
+    '2. If the result has done=true: report its summary/result in one or two sentences and stop.',
+    '3. Otherwise keep the returned runId, follow the returned prompt, and work only inside the returned worktree path.',
+    `4. While working, optionally call auto_review with {"action":"report","runId":"<runId>","phase":"reviewing|fixing|testing"}.`,
+    `5. When finished, call auto_review with {"action":"finish","runId":"<runId>","verdict":"no_changes|fixed|needs_changes","summary":"...","findings":[...],"changed_files":[...],"tests_run":[...],"notes":"..."}. Do NOT run git commit or git push yourself; the plugin handles delivery and cleanup.`,
+    `6. Call auto_review with {"action":"prepare","projects":["${wsId}"],"runId":"<runId>"} again and repeat until done=true.`,
+    '7. If any tool returns ok:false, report the error message and stop; do not retry or perform the review outside the returned worktree.',
+    '',
+    'The returned prepare prompt contains the exact branch context, report schema and constraints. Follow it strictly.',
+  ];
+  if (extra) lines.push('', 'Additional instructions from the user:', extra);
+  return lines.join('\n') + '\n';
 }

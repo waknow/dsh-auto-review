@@ -17,10 +17,21 @@ export function buildScheduleTaskTitle(project) {
 }
 
 export function buildScheduleTaskPrompt(workspaceId) {
+  const id = String(workspaceId);
   return [
-    `请调用 auto_review 工具执行一次自动代码审查：${JSON.stringify({ action: 'run', projects: [String(workspaceId)] })}。`,
-    '要求：不要先检查代码或执行其它操作，直接调用该工具；工具返回后用一两句话汇报结果（reviewedBranches / mrCount / issueCount / errors）。',
-    '如果 auto_review 工具不存在或返回 ok:false，请说明原因，不要重试或自行执行审查。',
+    `请执行一次自动代码审查（工作区项目：${id}）。`,
+    '',
+    '执行流程（必须通过 auto_review 工具，不要自行 git commit/push）：',
+    `1. 调用 auto_review：${JSON.stringify({ action: 'prepare', projects: [id] })}。`,
+    '2. 若返回 done=true：用一两句话汇报结果并结束。',
+    '3. 若返回 error.code="busy"（项目已有进行中审查或达到并发上限）：说明原因并结束，不要重试或自行执行审查。',
+    '4. 若 ok=true 且 done=false：保存返回的 runId，严格按返回的 prompt 在返回的 worktree.path 中完成审查和必要修复（不要修改项目主工作区）；过程中可用 {"action":"report","runId":"<runId>","phase":"reviewing|fixing|testing"} 上报阶段。',
+    '5. 完成后调用 {"action":"finish","runId":"<runId>","verdict":"no_changes|fixed|needs_changes","summary":"...","findings":[...],"changed_files":[...],"tests_run":[...]} 上报结果；不要自行执行 git commit/push，提交、推送、MR/Issue 和清理由插件负责。',
+    `6. 再次调用 ${JSON.stringify({ action: 'prepare', projects: [id], runId: '<runId>' })}，循环直到返回 done=true。`,
+    '7. 最后用一两句话汇报结果（reviewedBranches / mrCount / issueCount / errors）。',
+    '',
+    '要求：不要先自行检查代码或执行其它操作，先调用 prepare；如果 auto_review 工具不存在或返回 ok:false，请说明原因，不要重试或自行执行审查。',
+    '提示：在 ptc preset 下每次 run_code 默认有 120 秒上限；如果单次 prepare/finish 或测试命令可能更久，请拆分步骤或在 run_code 上显式设置 timeoutMs（最大 600000）。',
     '',
     scheduleTaskMarker(workspaceId),
   ].join('\n');
@@ -280,13 +291,14 @@ export class ScheduleController {
     for (const project of projects) {
       const workspaceId = String(project.workspaceId);
       const existing = managedByWorkspace.get(workspaceId) || null;
+      const taskEnabled = settings.enabled && project.reviewEnabled !== false;
       const title = buildScheduleTaskTitle(project);
       const prompt = buildScheduleTaskPrompt(workspaceId);
       const timing = this.buildTiming(settings);
       const target = this.buildTarget(project, config);
       let task = existing;
       if (existing) {
-        const patch = this.buildTaskPatch(existing, { title, prompt, timing, target, enabled: settings.enabled });
+        const patch = this.buildTaskPatch(existing, { title, prompt, timing, target, enabled: taskEnabled });
         if (Object.keys(patch).length > 0) {
           const request = { id: existing.id, action: 'update', patch };
           if (typeof existing.updatedAt === 'string' || existing.updatedAt === null) request.expectedUpdatedAt = existing.updatedAt ?? null;
@@ -295,7 +307,7 @@ export class ScheduleController {
           if (updated.code) throw new Error(`DSH 自动化任务更新失败: ${updated.code}`);
           task = updated;
         }
-      } else if (settings.enabled) {
+      } else if (taskEnabled) {
         const created = await schedule.create({ title, prompt, timing, target });
         if (!created || !created.id) throw new Error('DSH 自动化任务创建失败');
         task = created;

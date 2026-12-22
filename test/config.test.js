@@ -103,7 +103,7 @@ test('ScheduleController syncs, updates, deletes and pauses managed tasks', asyn
   assert.equal(task1.target.create.cwd, git1.workDir);
   assert.equal(task1.expression, '30 2 * * *');
   assert.equal(task1.timeZone, 'Asia/Shanghai');
-  assert.match(task1.prompt, /"action":"run"/);
+  assert.match(task1.prompt, /"action":"prepare"/);
   assert.match(task1.prompt, /"projects":\["ws-1"\]/);
   assert.equal(env.controller.info().available, true);
   assert.equal(env.controller.info().tasks.length, 2);

@@ -132,40 +132,8 @@ export function createFakeWorkspaceRegistry(projects) {
   return registry;
 }
 
-function defaultReviewHandler(mode = 'clean') {
-  return async ({ prompt }) => {
-    const worktree = /Working tree \(also the current directory of this review session\): (.+)/.exec(prompt)?.[1]?.trim();
-    const reportPath = /Required report file: (.+)/.exec(prompt)?.[1]?.trim();
-    if (!worktree || !reportPath) throw new Error('prompt missing worktree/report path');
-    let report;
-    if (mode === 'fix') {
-      fs.mkdirSync(path.join(worktree, 'src'), { recursive: true });
-      fs.writeFileSync(path.join(worktree, 'src', 'fixed.txt'), 'fixed\n');
-      report = {
-        verdict: 'fixed',
-        summary: 'fixed the bug',
-        findings: [{ severity: 'high', file: 'src/fixed.txt', line: 1, title: 'Bug', detail: 'Fixed bug', fixed: true }],
-        changed_files: ['src/fixed.txt'],
-        tests_run: [],
-      };
-    } else if (mode === 'needs_changes') {
-      report = {
-        verdict: 'needs_changes',
-        summary: 'needs human review',
-        findings: [{ severity: 'medium', file: 'src/app.js', line: 3, title: 'Risk', detail: 'Needs a product decision', fixed: false }],
-        changed_files: [],
-        tests_run: [],
-      };
-    } else if (mode === 'missing_report') {
-      return;
-    } else if (mode === 'timeout') {
-      return new Promise(() => {});
-    } else {
-      report = { verdict: 'no_changes', summary: 'looks good', findings: [], changed_files: [], tests_run: [] };
-    }
-    fs.mkdirSync(path.dirname(reportPath), { recursive: true });
-    fs.writeFileSync(reportPath, JSON.stringify(report));
-  };
+function defaultReviewHandler() {
+  return async () => {};
 }
 
 export function createFakeReviewRuntime(options = {}) {
@@ -409,7 +377,7 @@ export function baseConfig(env) {
       stateDir: env.stateDir,
       cacheDir: path.join(env.root, 'cache'),
       logDir: env.logDir,
-      maxParallel: 1,
+      maxParallel: 0,
       gitTimeoutMs: 120000,
       runLogKeep: 60,
     },
